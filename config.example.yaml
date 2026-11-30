@@ -1,0 +1,33 @@
+audio:
+  backend: "wasapi"
+  device_name: "Behringer USB Audio" # ou null para dispositivo de entrada padrao
+  input_sample_rate: 48000
+  channels: [1]                      # canal limpo vindo do auxiliar da mesa
+  vad_threshold: 0.5
+  min_silence_ms: 450
+  max_segment_seconds: 12.0
+
+stt:
+  provider: "faster_whisper"
+  model_size: "small"                # "small" (CPU/GPU equilibrado) ou "medium" / "large-v3-turbo" (GPU)
+  device: "auto"                     # "cuda" ou "cpu"
+  compute_type: "int8_float16"
+  initial_prompt: "Leitura bíblica: Gênesis, Êxodo, Salmos, Isaías, Habacuque, Mateus, João, Coríntios, Efésios, Tessalonicenses, Filemom, Hebreus, Apocalipse, capítulo, versículo."
+
+session:
+  cooldown_seconds: 45.0
+  require_operator_confirm_for_commands: true
+  ignore_commands_when_idle: true
+
+projection:
+  active_adapter: "holyrics"
+  holyrics:
+    host: "127.0.0.1"
+    port: 8091
+    token: "PREENCHER_TOKEN_LOCAL"
+    timeout_seconds: 2.0
+    max_verses_per_request: 100
+
+web:
+  host: "127.0.0.1"
+  port: 8765
