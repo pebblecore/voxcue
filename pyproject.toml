@@ -9,6 +9,7 @@ packages = ["src"]
 name = "holyrics-voice-pilot"
 version = "0.1.0"
 description = "Deteccao deterministica de referencias biblicas em tempo real com fila semi-automatica para Holyrics"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
@@ -34,9 +35,15 @@ dev = [
     "types-PyYAML>=6.0.12",
 ]
 
+[project.scripts]
+voice-pilot = "src.main:run"
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "N", "SIM"]
 
 [tool.mypy]
 python_version = "3.11"
