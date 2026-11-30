@@ -1,0 +1,6 @@
+# Configuracao local (contem tokens e IPs da maquina)
+config.yaml
+
+# Python
+__pycache__/
+*.pyc
