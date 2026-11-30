@@ -1,0 +1,43 @@
+# Configuracao local e segredos (tokens da API Server do Holyrics)
+config.yaml
+*.local.yaml
+.env
+.env.*
+
+# Pesos de modelos STT / VAD e caches locais
+models/
+.cache/
+*.bin
+*.onnx
+*.pt
+*.pth
+*.safetensors
+
+# Artefatos de audio de teste ou gravacao
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.pcm
+*.raw
+
+# Ambientes virtuais e artefatos Python
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+*.egg-info/
+
+# Ferramentas de qualidade e IDEs
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.vscode/
+.idea/

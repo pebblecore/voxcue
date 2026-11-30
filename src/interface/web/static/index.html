@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Voice Pilot · Operação de Projeção</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #131a26;
+      --panel-alt: #192233;
+      --border: #27344d;
+      --text: #eef2f8;
+      --muted: #93a3bf;
+      --accent: #3b82f6;
+      --accent-glow: rgba(59, 130, 246, 0.24);
+      --newest: #f59e0b;
+      --newest-bg: rgba(245, 158, 11, 0.12);
+      --ok: #10b981;
+      --ok-bg: rgba(16, 185, 129, 0.14);
+      --danger: #ef4444;
+      --danger-bg: rgba(239, 68, 68, 0.15);
+      --radius: 10px;
+      --font-sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+      --font-mono: "Cascadia Code", "Consolas", monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      line-height: 1.45;
+    }
+
+    /* Barra superior e indicadores de saude */
+    header {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: 0.01em;
+    }
+
+    .health-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--muted);
+      flex-shrink: 0;
+    }
+
+    .pill.online { color: var(--text); border-color: rgba(16, 185, 129, 0.4); }
+    .pill.online .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .pill.offline { color: #fca5a5; border-color: rgba(239, 68, 68, 0.5); background: var(--danger-bg); }
+    .pill.offline .dot { background: var(--danger); }
+
+    /* Banner de erro observavel */
+    #error-banner {
+      display: none;
+      background: #451218;
+      border-bottom: 1px solid var(--danger);
+      color: #fecaca;
+      padding: 10px 20px;
+      font-size: 0.88rem;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    #error-banner.visible { display: flex; }
+
+    /* Barra de estado atual da projecao ao vivo */
+    .live-stage {
+      background: var(--panel-alt);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .stage-info {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .stage-badge {
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      background: var(--border);
+      color: var(--muted);
+    }
+    .stage-badge.displaying {
+      background: var(--ok-bg);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.45);
+    }
+
+    .stage-ref {
+      font-size: 1.15rem;
+      font-weight: 700;
+    }
+
+    .stage-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* Botões reutilizáveis */
+    button, select {
+      font-family: inherit;
+      font-size: 0.86rem;
+      color: var(--text);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 12px;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s, transform 0.06s;
+    }
+    button:hover:not(:disabled), select:hover:not(:disabled) {
+      background: #222f46;
+      border-color: #3d5278;
+    }
+    button:active:not(:disabled) { transform: translateY(1px); }
+    button:disabled { opacity: 0.38; cursor: not-allowed; }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: #2563eb;
+      color: #fff;
+      font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) { background: #2563eb; border-color: #1d4ed8; }
+
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.14);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+    }
+    .btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.26); }
+
+    kbd {
+      font-family: var(--font-mono);
+      font-size: 0.73rem;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.09);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      margin-left: 4px;
+    }
+
+    /* Grid principal: Fila (esquerda/centro) + Feed de Transcricao (direita) */
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
+      gap: 18px;
+      padding: 18px 20px;
+      max-width: 1600px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    @media (max-width: 980px) {
+      main { grid-template-columns: 1fr; }
+    }
+
+    .column-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      flex-direction: column;
+      min-height: 440px;
+      max-height: calc(100vh - 210px);
+    }
+
+    .column-header {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+      font-size: 0.94rem;
+    }
+
+    .count-chip {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      background: var(--panel-alt);
+      padding: 2px 8px;
+      border-radius: 999px;
+      color: var(--muted);
+    }
+
+    .scroll-area {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.9rem;
+      padding: 32px 16px;
+    }
+
+    /* Cards da fila de sugestoes */
+    .suggestion-card {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      cursor: pointer;
+      transition: border-color 0.14s, box-shadow 0.14s;
+    }
+
+    .suggestion-card.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-glow);
+    }
+
+    .suggestion-card.is-newest {
+      border-left: 4px solid var(--newest);
+    }
+
+    .card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .tag {
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .tag-newest { background: var(--newest-bg); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); }
+    .tag-partial { background: rgba(147, 163, 191, 0.15); color: var(--muted); }
+    .tag-modified { background: rgba(59, 130, 246, 0.16); color: #93c5fd; }
+    .tag-command { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
+
+    .ref-preview-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .ref-preview {
+      font-size: 1.4rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: #fff;
+    }
+
+    .verse-meta {
+      font-size: 0.8rem;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+
+    /* Controles rapidos de capitulo e versiculos (-1 / +1) */
+    .interval-editor {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      background: rgba(11, 15, 23, 0.55);
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(39, 52, 77, 0.7);
+    }
+
+    .control-block {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .control-label {
+      font-size: 0.76rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-right: 2px;
+    }
+
+    .stepper-val {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 0.95rem;
+      min-width: 32px;
+      text-align: center;
+    }
+
+    .btn-step {
+      padding: 4px 9px;
+      font-family: var(--font-mono);
+      font-weight: 700;
+    }
+
+    .card-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    /* Feed de transcricao recente */
+    .transcript-item {
+      padding: 9px 11px;
+      border-radius: 8px;
+      background: var(--panel-alt);
+      border: 1px solid transparent;
+      font-size: 0.9rem;
+    }
+    .transcript-item.partial {
+      opacity: 0.68;
+      border-style: dashed;
+      border-color: var(--border);
+      font-style: italic;
+    }
+    .transcript-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.73rem;
+      color: var(--muted);
+      font-family: var(--font-mono);
+      margin-bottom: 4px;
+    }
+
+    /* Rodape de atalhos */
+    footer {
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding: 9px 20px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      justify-content: center;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>Voice Pilot</span>
+      <span style="color: var(--muted); font-weight: 400;">· Fila Semi-Automática</span>
+    </div>
+    <div class="health-group">
+      <div id="ws-pill" class="pill offline">
+        <span class="dot"></span>
+        <span id="ws-label">WS: Conectando...</span>
+      </div>
+      <div id="audio-pill" class="pill offline">
+        <span class="dot"></span>
+        <span id="audio-label">Áudio: Verificando...</span>
+      </div>
+      <div id="proj-pill" class="pill offline">
+        <span class="dot"></span>
+        <span id="proj-label">Projeção: Verificando...</span>
+      </div>
+      <button type="button" id="btn-refresh-health" title="Executar health check imediato">
+        Testar Conexão
+      </button>
+    </div>
+  </header>
+
+  <div id="error-banner" role="alert">
+    <span id="error-text"></span>
+    <button type="button" id="btn-dismiss-error">Fechar</button>
+  </div>
+
+  <section class="live-stage" aria-label="Estado atual da projeção">
+    <div class="stage-info">
+      <span id="stage-badge" class="stage-badge">IDLE</span>
+      <span id="stage-ref" class="stage-ref">Nenhuma referência em projeção</span>
+    </div>
+    <div class="stage-controls">
+      <button type="button" id="btn-prev-slide" title="Voltar slide (Seta Esquerda)">
+        ◀ Anterior <kbd>←</kbd>
+      </button>
+      <button type="button" id="btn-next-slide" title="Avançar slide (Seta Direita)">
+        Próximo ▶ <kbd>→</kbd>
+      </button>
+      <button type="button" id="btn-clear-screen" class="btn-danger" title="Remover projeção da tela (Esc)">
+        ✕ Limpar Tela <kbd>Esc</kbd>
+      </button>
+    </div>
+  </section>
+
+  <main>
+    <section class="column-card" aria-label="Fila de sugestões pendentes">
+      <div class="column-header">
+        <span>Sugestões Pendentes</span>
+        <span id="queue-count" class="count-chip">0</span>
+      </div>
+      <div id="queue-list" class="scroll-area">
+        <div class="empty-state">Aguardando referências bíblicas ou comandos de voz...</div>
+      </div>
+    </section>
+
+    <section class="column-card" aria-label="Transcrição recente em tempo real">
+      <div class="column-header">
+        <span>Transcrição Recente</span>
+        <span id="transcript-count" class="count-chip">0</span>
+      </div>
+      <div id="transcript-list" class="scroll-area">
+        <div class="empty-state">Nenhum trecho transcrito nesta sessão.</div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span><kbd>Enter</kbd> Projetar selecionada</span>
+    <span><kbd>↑</kbd><kbd>↓</kbd> Navegar fila</span>
+    <span><kbd>←</kbd><kbd>→</kbd> Slide anterior / próximo</span>
+    <span><kbd>Esc</kbd> Limpar tela</span>
+    <span><kbd>Del</kbd> Descartar sugestão</span>
+  </footer>
+
+  <script>
+    (() => {
+      const state = {
+        wsConnected: false,
+        projectionState: "IDLE",
+        activeReference: null,
+        queue: [],
+        transcripts: [],
+        selectedItemId: null,
+        userPinnedSelection: false,
+      };
+
+      const el = {
+        wsPill: document.getElementById("ws-pill"),
+        wsLabel: document.getElementById("ws-label"),
+        audioPill: document.getElementById("audio-pill"),
+        audioLabel: document.getElementById("audio-label"),
+        projPill: document.getElementById("proj-pill"),
+        projLabel: document.getElementById("proj-label"),
+        errorBanner: document.getElementById("error-banner"),
+        errorText: document.getElementById("error-text"),
+        stageBadge: document.getElementById("stage-badge"),
+        stageRef: document.getElementById("stage-ref"),
+        queueCount: document.getElementById("queue-count"),
+        queueList: document.getElementById("queue-list"),
+        transcriptCount: document.getElementById("transcript-count"),
+        transcriptList: document.getElementById("transcript-list"),
+      };
+
+      function escapeHtml(raw) {
+        return String(raw)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function formatTime(epochSeconds) {
+        if (!epochSeconds) return "--:--:--";
+        const d = new Date(epochSeconds * 1000);
+        return d.toLocaleTimeString("pt-BR", { hour12: false });
+      }
+
+      function showError(code, message) {
+        el.errorText.textContent = `[${code}] ${message}`;
+        el.errorBanner.classList.add("visible");
+      }
+
+      async function apiCall(path, method = "POST", bodyObj = null) {
+        try {
+          const opts = { method, headers: {} };
+          if (bodyObj !== null) {
+            opts.headers["Content-Type"] = "application/json";
+            opts.body = JSON.stringify(bodyObj);
+          }
+          const resp = await fetch(path, opts);
+          if (!resp.ok) {
+            const errData = await resp.json().catch(() => ({}));
+            const detail = errData.detail;
+            const msg = typeof detail === "object" && detail !== null
+              ? detail.message || JSON.stringify(detail)
+              : (detail || `HTTP ${resp.status}`);
+            const code = typeof detail === "object" && detail !== null && detail.code
+              ? detail.code
+              : "API_ERROR";
+            showError(code, msg);
+            return null;
+          }
+          return await resp.json();
+        } catch (err) {
+          showError("NETWORK_ERROR", `Falha ao comunicar com servidor local: ${err.message}`);
+          return null;
+        }
+      }
+
+      function syncSelectionWithQueue() {
+        if (state.queue.length === 0) {
+          state.selectedItemId = null;
+          state.userPinnedSelection = false;
+          return;
+        }
+        const stillExists = state.queue.some((it) => it.item_id === state.selectedItemId);
+        if (!stillExists || !state.userPinnedSelection) {
+          state.selectedItemId = state.queue[0].item_id;
+          if (!stillExists) state.userPinnedSelection = false;
+        }
+      }
+
+      function renderHealth(audio, projection) {
+        if (audio) {
+          el.audioPill.className = `pill ${audio.online ? "online" : "offline"}`;
+          const drops = audio.dropped_chunks > 0 ? ` · drops:${audio.dropped_chunks}` : "";
+          el.audioLabel.textContent = `Áudio: ${audio.online ? audio.device_detail : "Offline"}${drops}`;
+        }
+        if (projection) {
+          el.projPill.className = `pill ${projection.online ? "online" : "offline"}`;
+          const statusTxt = projection.online
+            ? `${projection.adapter_name} · Online`
+            : `${projection.adapter_name} · Offline`;
+          el.projLabel.textContent = `Projeção: ${statusTxt}`;
+        }
+      }
+
+      function renderProjectionStage() {
+        const isLive = state.projectionState === "DISPLAYING";
+        el.stageBadge.textContent = isLive ? "EM TELA" : "IDLE";
+        el.stageBadge.className = `stage-badge ${isLive ? "displaying" : ""}`;
+        el.stageRef.textContent = state.activeReference
+          ? state.activeReference.formatted
+          : "Tela limpa · Nenhuma referência projetada";
+      }
+
+      function commandLabelPt(cmd) {
+        if (cmd === "NEXT") return "Avançar para Próximo Slide";
+        if (cmd === "PREVIOUS") return "Voltar para Slide Anterior";
+        if (cmd === "CLEAR") return "Limpar Projeção da Tela";
+        return String(cmd);
+      }
+
+      function renderQueue() {
+        syncSelectionWithQueue();
+        el.queueCount.textContent = String(state.queue.length);
+
+        if (state.queue.length === 0) {
+          el.queueList.innerHTML =
+            '<div class="empty-state">Aguardando referências bíblicas ou comandos de voz...</div>';
+          return;
+        }
+
+        el.queueList.innerHTML = state.queue
+          .map((item, idx) => {
+            const isSelected = item.item_id === state.selectedItemId;
+            const isNewest = idx === 0;
+            const classes = [
+              "suggestion-card",
+              isSelected ? "selected" : "",
+              isNewest ? "is-newest" : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
+
+            const badges = [];
+            if (isNewest) badges.push('<span class="tag tag-newest">Mais recente</span>');
+            if (item.status === "DRAFT_PARTIAL") {
+              badges.push('<span class="tag tag-partial">Ouvindo parcial...</span>');
+            }
+            if (item.operator_modified) {
+              badges.push('<span class="tag tag-modified">Ajustado</span>');
+            }
+            if (item.kind === "command") {
+              badges.push('<span class="tag tag-command">Comando de Voz</span>');
+            }
+
+            let bodyHtml = "";
+            if (item.kind === "reference" && item.reference) {
+              const ref = item.reference;
+              const maxVerse = ref.max_verse_in_chapter;
+              const chapterOptions = ref.chapter_verses
+                .map((vCount, cIdx) => {
+                  const chNum = cIdx + 1;
+                  const sel = chNum === ref.chapter ? "selected" : "";
+                  return `<option value="${chNum}" ${sel}>Cap. ${chNum} (${vCount} v.)</option>`;
+                })
+                .join("");
+
+              const disableStartMinus = ref.verse_start <= 1 ? "disabled" : "";
+              const disableStartPlus = ref.verse_start >= maxVerse ? "disabled" : "";
+              const disableEndMinus = ref.verse_end <= 1 ? "disabled" : "";
+              const disableEndPlus =
+                ref.verse_end >= maxVerse || ref.verse_count >= 100 ? "disabled" : "";
+
+              bodyHtml = `
+                <div class="ref-preview-row">
+                  <span class="ref-preview">${escapeHtml(ref.formatted)}</span>
+                  <span class="verse-meta">${ref.verse_count} versículo(s) · máx cap: ${maxVerse}</span>
+                </div>
+                <div class="interval-editor">
+                  <div class="control-block">
+                    <span class="control-label">Capítulo</span>
+                    <select data-action="change-chapter" data-item-id="${escapeHtml(item.item_id)}">
+                      ${chapterOptions}
+                    </select>
+                  </div>
+                  <div class="control-block">
+                    <span class="control-label">Início</span>
+                    <button type="button" class="btn-step" data-action="step-start" data-delta="-1"
+                      data-item-id="${escapeHtml(item.item_id)}" ${disableStartMinus}>-1</button>
+                    <span class="stepper-val">${ref.verse_start}</span>
+                    <button type="button" class="btn-step" data-action="step-start" data-delta="1"
+                      data-item-id="${escapeHtml(item.item_id)}" ${disableStartPlus}>+1</button>
+                  </div>
+                  <div class="control-block">
+                    <span class="control-label">Fim</span>
+                    <button type="button" class="btn-step" data-action="step-end" data-delta="-1"
+                      data-item-id="${escapeHtml(item.item_id)}" ${disableEndMinus}>-1</button>
+                    <span class="stepper-val">${ref.verse_end}</span>
+                    <button type="button" class="btn-step" data-action="step-end" data-delta="1"
+                      data-item-id="${escapeHtml(item.item_id)}" ${disableEndPlus}>+1</button>
+                  </div>
+                </div>
+              `;
+            } else {
+              bodyHtml = `
+                <div class="ref-preview-row">
+                  <span class="ref-preview">${escapeHtml(commandLabelPt(item.command))}</span>
+                </div>
+              `;
+            }
+
+            return `
+              <article class="${classes}" data-card-id="${escapeHtml(item.item_id)}">
+                <div class="card-top">
+                  <div class="badges">${badges.join("")}</div>
+                  <span class="verse-meta">${formatTime(item.created_at)}</span>
+                </div>
+                ${bodyHtml}
+                <div class="card-actions">
+                  <button type="button" data-action="discard" data-item-id="${escapeHtml(item.item_id)}">
+                    Descartar <kbd>Del</kbd>
+                  </button>
+                  <button type="button" class="btn-primary" data-action="confirm"
+                    data-item-id="${escapeHtml(item.item_id)}">
+                    Projetar <kbd>Enter</kbd>
+                  </button>
+                </div>
+              </article>
+            `;
+          })
+          .join("");
+      }
+
+      function renderTranscripts() {
+        el.transcriptCount.textContent = String(state.transcripts.length);
+        if (state.transcripts.length === 0) {
+          el.transcriptList.innerHTML =
+            '<div class="empty-state">Nenhum trecho transcrito nesta sessão.</div>';
+          return;
+        }
+        const ordered = [...state.transcripts].reverse();
+        el.transcriptList.innerHTML = ordered
+          .map((seg) => {
+            const confPct = Math.round((seg.confidence || 0) * 100);
+            const stateLabel = seg.is_final ? `${confPct}% conf.` : "parcial...";
+            return `
+              <div class="transcript-item ${seg.is_final ? "" : "partial"}">
+                <div class="transcript-meta">
+                  <span>${formatTime(seg.timestamp)}</span>
+                  <span>${stateLabel}</span>
+                </div>
+                <div>${escapeHtml(seg.text)}</div>
+              </div>
+            `;
+          })
+          .join("");
+      }
+
+      function upsertTranscriptLocal(seg) {
+        const idx = state.transcripts.findIndex((t) => t.segment_id === seg.segment_id);
+        if (idx >= 0) {
+          state.transcripts[idx] = seg;
+        } else {
+          state.transcripts.push(seg);
+          if (state.transcripts.length > 60) state.transcripts.shift();
+        }
+        renderTranscripts();
+      }
+
+      async function applyIntervalUpdate(itemId, chapter, verseStart, verseEnd) {
+        await apiCall(`/api/queue/${encodeURIComponent(itemId)}/interval`, "PATCH", {
+          chapter,
+          verse_start: verseStart,
+          verse_end: verseEnd,
+        });
+      }
+
+      /* Delegacao de eventos nos cards da fila */
+      el.queueList.addEventListener("click", async (ev) => {
+        const actionBtn = ev.target.closest("[data-action]");
+        const card = ev.target.closest("[data-card-id]");
+
+        if (card && !actionBtn) {
+          state.selectedItemId = card.dataset.cardId;
+          state.userPinnedSelection = state.queue[0]?.item_id !== state.selectedItemId;
+          renderQueue();
+          return;
+        }
+        if (!actionBtn) return;
+
+        const action = actionBtn.dataset.action;
+        const itemId = actionBtn.dataset.itemId;
+        const item = state.queue.find((it) => it.item_id === itemId);
+        if (!item) return;
+
+        state.selectedItemId = itemId;
+
+        if (action === "confirm") {
+          await apiCall(`/api/queue/${encodeURIComponent(itemId)}/confirm`, "POST");
+          return;
+        }
+        if (action === "discard") {
+          await apiCall(`/api/queue/${encodeURIComponent(itemId)}/discard`, "POST");
+          return;
+        }
+
+        if (!item.reference) return;
+        const ref = item.reference;
+        const maxV = ref.max_verse_in_chapter;
+        const delta = Number(actionBtn.dataset.delta || "0");
+
+        if (action === "step-start") {
+          const nextStart = Math.max(1, Math.min(maxV, ref.verse_start + delta));
+          const nextEnd = Math.max(nextStart, ref.verse_end);
+          await applyIntervalUpdate(itemId, ref.chapter, nextStart, nextEnd);
+        } else if (action === "step-end") {
+          const nextEnd = Math.max(1, Math.min(maxV, ref.verse_end + delta));
+          const nextStart = Math.min(ref.verse_start, nextEnd);
+          await applyIntervalUpdate(itemId, ref.chapter, nextStart, nextEnd);
+        }
+      });
+
+      el.queueList.addEventListener("change", async (ev) => {
+        const select = ev.target.closest('select[data-action="change-chapter"]');
+        if (!select) return;
+        const itemId = select.dataset.itemId;
+        const item = state.queue.find((it) => it.item_id === itemId);
+        if (!item || !item.reference) return;
+
+        const newChapter = Number(select.value);
+        const maxInNewChapter = item.reference.chapter_verses[newChapter - 1] || 1;
+        const clampedStart = Math.min(item.reference.verse_start, maxInNewChapter);
+        const clampedEnd = Math.max(clampedStart, Math.min(item.reference.verse_end, maxInNewChapter));
+        await applyIntervalUpdate(itemId, newChapter, clampedStart, clampedEnd);
+      });
+
+      /* Controles diretos de palco e saude */
+      document.getElementById("btn-next-slide").addEventListener("click", () => {
+        apiCall("/api/projection/next", "POST");
+      });
+      document.getElementById("btn-prev-slide").addEventListener("click", () => {
+        apiCall("/api/projection/previous", "POST");
+      });
+      document.getElementById("btn-clear-screen").addEventListener("click", () => {
+        apiCall("/api/projection/clear", "POST");
+      });
+      document.getElementById("btn-refresh-health").addEventListener("click", () => {
+        apiCall("/api/health?refresh=true", "GET");
+      });
+      document.getElementById("btn-dismiss-error").addEventListener("click", () => {
+        el.errorBanner.classList.remove("visible");
+      });
+
+      /* Atalhos globais dedicados para operacao ao vivo */
+      window.addEventListener("keydown", (ev) => {
+        const tag = document.activeElement ? document.activeElement.tagName : "";
+        const inFormControl = tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
+
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          if (inFormControl) document.activeElement.blur();
+          apiCall("/api/projection/clear", "POST");
+          return;
+        }
+
+        if (inFormControl || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+
+        if (ev.key === "Enter" && state.selectedItemId) {
+          ev.preventDefault();
+          apiCall(`/api/queue/${encodeURIComponent(state.selectedItemId)}/confirm`, "POST");
+        } else if (ev.key === "Delete" && state.selectedItemId) {
+          ev.preventDefault();
+          apiCall(`/api/queue/${encodeURIComponent(state.selectedItemId)}/discard`, "POST");
+        } else if (ev.key === "ArrowRight") {
+          ev.preventDefault();
+          apiCall("/api/projection/next", "POST");
+        } else if (ev.key === "ArrowLeft") {
+          ev.preventDefault();
+          apiCall("/api/projection/previous", "POST");
+        } else if (ev.key === "ArrowDown" && state.queue.length > 0) {
+          ev.preventDefault();
+          const curIdx = state.queue.findIndex((it) => it.item_id === state.selectedItemId);
+          const nextIdx = Math.min(state.queue.length - 1, curIdx + 1);
+          state.selectedItemId = state.queue[nextIdx].item_id;
+          state.userPinnedSelection = nextIdx > 0;
+          renderQueue();
+        } else if (ev.key === "ArrowUp" && state.queue.length > 0) {
+          ev.preventDefault();
+          const curIdx = state.queue.findIndex((it) => it.item_id === state.selectedItemId);
+          const prevIdx = Math.max(0, curIdx - 1);
+          state.selectedItemId = state.queue[prevIdx].item_id;
+          state.userPinnedSelection = prevIdx > 0;
+          renderQueue();
+        }
+      });
+
+      /* Conexao WebSocket resiliente com reconexao automatica */
+      let reconnectDelayMs = 600;
+      let pingTimer = null;
+
+      function connectWebSocket() {
+        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+
+        ws.addEventListener("open", () => {
+          state.wsConnected = true;
+          reconnectDelayMs = 600;
+          el.wsPill.className = "pill online";
+          el.wsLabel.textContent = "WS: Ao vivo";
+          pingTimer = window.setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) ws.send("ping");
+          }, 15000);
+        });
+
+        ws.addEventListener("message", (ev) => {
+          const msg = JSON.parse(ev.data);
+          const p = msg.payload;
+
+          if (msg.type === "session_snapshot") {
+            state.projectionState = p.projection_state;
+            state.activeReference = p.active_reference;
+            state.queue = p.queue || [];
+            state.transcripts = p.transcripts || [];
+            renderHealth(p.audio_health, p.projection_health);
+            renderProjectionStage();
+            renderQueue();
+            renderTranscripts();
+            if (p.last_error) showError(p.last_error.code, p.last_error.message);
+          } else if (msg.type === "transcript_updated") {
+            upsertTranscriptLocal(p);
+          } else if (msg.type === "queue_updated") {
+            state.queue = p.queue || [];
+            renderQueue();
+          } else if (msg.type === "projection_updated") {
+            state.projectionState = p.projection_state;
+            state.activeReference = p.active_reference;
+            renderProjectionStage();
+          } else if (msg.type === "health_updated") {
+            renderHealth(p.audio, p.projection);
+          } else if (msg.type === "error_event") {
+            showError(p.code, p.message);
+          }
+        });
+
+        ws.addEventListener("close", () => {
+          state.wsConnected = false;
+          if (pingTimer) window.clearInterval(pingTimer);
+          el.wsPill.className = "pill offline";
+          el.wsLabel.textContent = "WS: Reconectando...";
+          window.setTimeout(connectWebSocket, reconnectDelayMs);
+          reconnectDelayMs = Math.min(3000, Math.round(reconnectDelayMs * 1.5));
+        });
+      }
+
+      connectWebSocket();
+    })();
+  </script>
+</body>
+</html>

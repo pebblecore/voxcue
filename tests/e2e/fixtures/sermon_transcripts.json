@@ -1,0 +1,140 @@
+{
+  "description": "Sessao realista de sermao em portugues cobrindo falsos positivos, parciais, edicao de intervalo, cooldown, comandos de navegacao e limpeza de tela.",
+  "segments": [
+    {
+      "phase": "phase_1_noise_and_rejections",
+      "segment_id": "seg-001",
+      "timestamp": 1000.0,
+      "is_final": true,
+      "confidence": 0.91,
+      "text": "Boa noite igreja, pode passar o slide dos avisos.",
+      "note": "Comando NEXT em modo IDLE deve ser ignorado."
+    },
+    {
+      "phase": "phase_1_noise_and_rejections",
+      "segment_id": "seg-002",
+      "timestamp": 1003.0,
+      "is_final": true,
+      "confidence": 0.94,
+      "text": "O irmão João falou três vezes essa semana sobre perseverança.",
+      "note": "Falso positivo cotidiano com homonimo Joao + numeral sem versiculo."
+    },
+    {
+      "phase": "phase_1_noise_and_rejections",
+      "segment_id": "seg-003",
+      "timestamp": 1006.0,
+      "is_final": true,
+      "confidence": 0.93,
+      "text": "Nós vemos lá em Romanos capítulo oito essa promessa maravilhosa.",
+      "note": "Referencia incompleta sem versiculo inicial (fail-closed)."
+    },
+    {
+      "phase": "phase_1_noise_and_rejections",
+      "segment_id": "seg-004",
+      "timestamp": 1008.5,
+      "is_final": true,
+      "confidence": 0.89,
+      "text": "Abram em João capítulo três versículo noventa.",
+      "note": "Versiculo inexistente fora do catalogo canonico (Joao 3 tem 36 versiculos)."
+    },
+    {
+      "phase": "phase_2_partial_reading",
+      "segment_id": "seg-010",
+      "timestamp": 1012.0,
+      "is_final": false,
+      "confidence": 0.82,
+      "text": "Abram comigo em primeira Coríntios capítulo treze versículo quatro",
+      "note": "Transcricao parcial entra como DRAFT_PARTIAL (1 Corintios 13:4)."
+    },
+    {
+      "phase": "phase_2_final_reading",
+      "segment_id": "seg-010",
+      "timestamp": 1013.4,
+      "is_final": true,
+      "confidence": 0.96,
+      "text": "Abram comigo em primeira Coríntios capítulo treze do versículo quatro ao seis",
+      "note": "Consolida o mesmo segment_id para PENDING (1 Corintios 13:4-6) antes do ajuste do operador para 4-7."
+    },
+    {
+      "phase": "phase_3_cooldown_duplicates",
+      "segment_id": "seg-011",
+      "timestamp": 1025.0,
+      "is_final": true,
+      "confidence": 0.95,
+      "text": "Repito para quem está abrindo, primeira Coríntios capítulo treze do quatro ao seis",
+      "note": "Repeticao exata 11.6s depois: bloqueada pelo cooldown de 45s."
+    },
+    {
+      "phase": "phase_3_cooldown_duplicates",
+      "segment_id": "seg-012",
+      "timestamp": 1032.0,
+      "is_final": true,
+      "confidence": 0.95,
+      "text": "Lendo primeira Coríntios treze do quatro ao sete",
+      "note": "Repeticao do intervalo ja ajustado/projetado pelo operador dentro da janela de 45s: bloqueada."
+    },
+    {
+      "phase": "phase_4_live_navigation",
+      "segment_id": "seg-013",
+      "timestamp": 1036.0,
+      "is_final": true,
+      "confidence": 0.92,
+      "text": "Pode passar para o próximo versículo",
+      "note": "Comando NEXT em estado DISPLAYING entra na fila aguardando confirmacao."
+    },
+    {
+      "phase": "phase_4_live_previous",
+      "segment_id": "seg-014",
+      "timestamp": 1039.0,
+      "is_final": true,
+      "confidence": 0.90,
+      "text": "Por favor volte ao versículo anterior",
+      "note": "Comando PREVIOUS em estado DISPLAYING entra na fila aguardando confirmacao."
+    },
+    {
+      "phase": "phase_4_distractor_reference",
+      "segment_id": "seg-015",
+      "timestamp": 1042.0,
+      "is_final": true,
+      "confidence": 0.94,
+      "text": "Isso lembra o texto conhecido de João capítulo três versículo dezesseis",
+      "note": "Citacao rapida que o operador decide descartar na fila sem projetar."
+    },
+    {
+      "phase": "phase_5_closing_psalm",
+      "segment_id": "seg-016",
+      "timestamp": 1048.0,
+      "is_final": true,
+      "confidence": 0.97,
+      "text": "Para encerrar abram no Salmo cento e dezenove versículo cento e cinco",
+      "note": "Numeral composto de centena + dezena/unidade: Salmos 119:105."
+    },
+    {
+      "phase": "phase_5_clear_screen",
+      "segment_id": "seg-017",
+      "timestamp": 1054.0,
+      "is_final": true,
+      "confidence": 0.93,
+      "text": "Por favor limpa a tela",
+      "note": "Comando CLEAR confirmado pelo operador encerra apresentacao e volta para IDLE."
+    },
+    {
+      "phase": "phase_5_post_clear_idle_command",
+      "segment_id": "seg-018",
+      "timestamp": 1058.0,
+      "is_final": true,
+      "confidence": 0.90,
+      "text": "Próximo slide",
+      "note": "Apos CLEAR a sessao voltou para IDLE; comando NEXT e ignorado."
+    },
+    {
+      "phase": "phase_6_after_cooldown_window",
+      "segment_id": "seg-019",
+      "timestamp": 1070.0,
+      "is_final": true,
+      "confidence": 0.96,
+      "text": "Recordando mais uma vez primeira Coríntios treze do quatro ao sete",
+      "note": "Mais de 45s apos o item original (1012s): liberado novamente pelo cooldown."
+    }
+  ]
+}
