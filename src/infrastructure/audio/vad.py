@@ -25,8 +25,8 @@ class SileroVadScorer(VadFrameScorer):
 
     def __init__(self, prefer_onnx: bool = True) -> None:
         try:
-            import torch  # type: ignore[import-untyped]
-            from silero_vad import load_silero_vad  # type: ignore[import-untyped]
+            import torch
+            from silero_vad import load_silero_vad
         except ImportError as exc:
             raise RuntimeError(
                 "Pacote 'silero-vad' nao instalado. Execute: pip install '.[windows-stt]'"
@@ -41,7 +41,9 @@ class SileroVadScorer(VadFrameScorer):
             try:
                 return loader(onnx=True)
             except Exception:
-                logger.info("Runtime ONNX indisponivel para Silero VAD; usando backend PyTorch JIT.")
+                logger.info(
+                    "Runtime ONNX indisponivel para Silero VAD; usando backend PyTorch JIT."
+                )
         return loader(onnx=False)
 
     def score_frame(self, frame_16k: NDArray[np.float32], sample_rate: int) -> float:
@@ -59,13 +61,13 @@ class SileroVadScorer(VadFrameScorer):
 @dataclass(frozen=True, slots=True)
 class VadConfig:
     sample_rate: int = 16000
-    frame_samples: int = 512              # 32 ms a 16 kHz
+    frame_samples: int = 512  # 32 ms a 16 kHz
     threshold: float = 0.5
-    neg_threshold: float | None = None    # Padrao: threshold - 0.15 (histerese anti-picote)
+    neg_threshold: float | None = None  # Padrao: threshold - 0.15 (histerese anti-picote)
     min_speech_ms: int = 250
     min_silence_ms: int = 450
-    pre_speech_pad_ms: int = 192          # 6 frames preservados antes do disparo
-    post_speech_pad_ms: int = 160         # 5 frames de cauda suave no fechamento
+    pre_speech_pad_ms: int = 192  # 6 frames preservados antes do disparo
+    post_speech_pad_ms: int = 160  # 5 frames de cauda suave no fechamento
     max_segment_seconds: float = 12.0
     partial_emit_interval_seconds: float | None = 1.2
 
@@ -128,14 +130,25 @@ class VadSpeechSegmenter:
         self._silence_run_frames: int = 0
         self._frames_since_last_partial: int = 0
         self._in_speech: bool = False
+        self._last_speech_prob: float = 0.0
+
+    @property
+    def is_speech_active(self) -> bool:
+        return self._in_speech
+
+    @property
+    def last_speech_prob(self) -> float:
+        return self._last_speech_prob
 
     def process_frame(self, frame: NDArray[np.float32], timestamp: float) -> list[SpeechChunk]:
         if frame.shape != (self._config.frame_samples,):
             raise ValueError(
-                f"Esperado frame com ({self._config.frame_samples},) amostras, recebido {frame.shape}."
+                f"Esperado frame com ({self._config.frame_samples},) amostras, "
+                f"recebido {frame.shape}."
             )
 
         prob = self._scorer.score_frame(frame, self._config.sample_rate)
+        self._last_speech_prob = float(prob)
         emitted: list[SpeechChunk] = []
         frame_duration_s = self._config.frame_samples / float(self._config.sample_rate)
 
@@ -166,7 +179,9 @@ class VadSpeechSegmenter:
 
         # 2. Corte de seguranca por duracao maxima (ex.: 12s sem pausa na pregacao)
         if len(self._active_frames) >= self._max_segment_frames:
-            overlap_tail = self._active_frames[-self._post_pad_frames :] if self._post_pad_frames else []
+            overlap_tail = (
+                self._active_frames[-self._post_pad_frames :] if self._post_pad_frames else []
+            )
             chunk = self._finalize_current_utterance(trim_excess_silence=False)
             if chunk is not None:
                 emitted.append(chunk)
@@ -205,6 +220,7 @@ class VadSpeechSegmenter:
     def reset(self) -> None:
         self._pre_roll.clear()
         self._clear_active_state()
+        self._last_speech_prob = 0.0
         self._scorer.reset_states()
 
     def _start_utterance(

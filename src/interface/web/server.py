@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
+import os
+import sys
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -16,22 +19,33 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from src.config import AppConfig, save_app_config, validate_non_placeholder_host
 from src.domain.bible.catalog import BibleCatalog
+from src.infrastructure.projection.registry import (
+    PLACEHOLDER_TOKENS,
+    ProjectionRegistryError,
+    create_default_projection_registry,
+)
 from src.interface.web.schemas import (
     AdjustIntervalRequest,
+    AudioDevicesResponseDTO,
     AudioHealthDTO,
+    AudioInputDeviceDTO,
     ErrorBannerDTO,
     HealthSummaryDTO,
     ProjectionHealthDTO,
     ProjectionStatusDTO,
     QueueItemDTO,
+    RuntimeSettingsDTO,
     SessionSnapshotDTO,
     TranscriptFeedItemDTO,
+    UpdateSettingsRequest,
     queue_item_to_dto,
     reference_to_dto,
     segment_to_dto,
 )
 from src.interface.web.ws_hub import WebSocketHub
+from src.runtime_paths import get_default_models_dir, get_static_dir
 from src.usecase.ports.projection import (
     ProjectionAuthError,
     ProjectionError,
@@ -41,11 +55,16 @@ from src.usecase.ports.projection import (
     VerseLimitExceededError,
 )
 from src.usecase.ports.transcript_source import TranscriptSegment, TranscriptSource
-from src.usecase.session.queue_manager import ProjectionState, SessionOrchestrator
+from src.usecase.session.queue_manager import (
+    ItemNotPendingError,
+    ProjectionState,
+    SessionOrchestrator,
+    SuggestionStatus,
+)
 
 logger = logging.getLogger(__name__)
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_DIR = get_static_dir()
 
 
 @runtime_checkable
@@ -68,6 +87,12 @@ class WebSessionRuntime:
         adapter_name: str = "holyrics",
         max_transcript_history: int = 60,
         health_poll_seconds: float = 5.0,
+        audio_telemetry_poll_seconds: float | None = None,
+        clock: Callable[[], float] = time.time,
+        audio_max_gap_seconds: float = 3.0,
+        app_config: AppConfig | None = None,
+        config_path: Path | None = None,
+        transcript_source_factory: Callable[[AppConfig], TranscriptSource] | None = None,
     ) -> None:
         self._catalog = catalog
         self._orchestrator = orchestrator
@@ -76,6 +101,17 @@ class WebSessionRuntime:
         self._hub = hub
         self._adapter_name = adapter_name
         self._health_poll_seconds = health_poll_seconds
+        self._audio_telemetry_poll_seconds = (
+            audio_telemetry_poll_seconds
+            if audio_telemetry_poll_seconds is not None
+            else (0.35 if health_poll_seconds > 0 else 0.0)
+        )
+        self._clock = clock
+        self._audio_max_gap_seconds = audio_max_gap_seconds
+        self._app_config = app_config
+        self._config_path = config_path
+        self._transcript_source_factory = transcript_source_factory
+        self._consumer_task: asyncio.Task[None] | None = None
 
         self._lock = asyncio.Lock()
         self._transcripts: deque[TranscriptFeedItemDTO] = deque(maxlen=max_transcript_history)
@@ -86,6 +122,157 @@ class WebSessionRuntime:
         self._projection_err_code: str | None = None
         self._projection_err_msg: str | None = None
         self._last_error: ErrorBannerDTO | None = None
+
+    @property
+    def projection(self) -> ProjectionPort:
+        return self._projection
+
+    @property
+    def transcript_source(self) -> TranscriptSource:
+        return self._transcript_source
+
+    def set_consumer_task(self, task: asyncio.Task[None] | None) -> None:
+        self._consumer_task = task
+
+    def list_audio_devices(self) -> AudioDevicesResponseDTO:
+        try:
+            import sounddevice as sd
+        except (ImportError, OSError) as exc:
+            return AudioDevicesResponseDTO(
+                available=False,
+                devices=[],
+                detail=f"sounddevice/PortAudio indisponivel: {exc}",
+            )
+
+        hostapis: list[dict[str, Any]] = list(sd.query_hostapis())
+        raw_devices: list[dict[str, Any]] = list(sd.query_devices())
+        items: list[AudioInputDeviceDTO] = []
+        for idx, dev in enumerate(raw_devices):
+            max_in = int(dev.get("max_input_channels", 0))
+            if max_in <= 0:
+                continue
+            api_idx = int(dev.get("hostapi", 0))
+            api_name = (
+                str(hostapis[api_idx].get("name", "Unknown"))
+                if 0 <= api_idx < len(hostapis)
+                else "Unknown"
+            )
+            items.append(
+                AudioInputDeviceDTO(
+                    device_index=idx,
+                    name=str(dev.get("name", "")),
+                    hostapi=api_name,
+                    max_input_channels=max_in,
+                    default_samplerate=int(float(dev.get("default_samplerate", 0) or 0)),
+                    is_wasapi="wasapi" in api_name.lower(),
+                )
+            )
+        items.sort(key=lambda d: (not d.is_wasapi, d.device_index))
+        return AudioDevicesResponseDTO(available=True, devices=items, detail=None)
+
+    def get_settings(self) -> RuntimeSettingsDTO:
+        cfg = self._app_config or AppConfig()
+        env_token = os.getenv("HOLYRICS_TOKEN", "").strip()
+        yaml_token = cfg.projection.holyrics.token.strip()
+        effective_token = env_token or yaml_token
+        token_configured = effective_token.upper() not in PLACEHOLDER_TOKENS
+        models_dir = cfg.stt.download_root or str(get_default_models_dir())
+        return RuntimeSettingsDTO(
+            audio_device_name=cfg.audio.device_name,
+            audio_channels=list(cfg.audio.channels),
+            holyrics_host=cfg.projection.holyrics.host,
+            holyrics_port=cfg.projection.holyrics.port,
+            token_configured=token_configured,
+            token_masked="••••••••" if token_configured else "",
+            holyrics_bible_version=cfg.projection.holyrics.bible_version,
+            require_operator_confirm_for_commands=cfg.session.require_operator_confirm_for_commands,
+            models_dir=models_dir,
+            config_path=str(self._config_path) if self._config_path is not None else None,
+        )
+
+    async def update_settings(self, req: UpdateSettingsRequest) -> RuntimeSettingsDTO:
+        try:
+            validated_host = validate_non_placeholder_host(
+                req.holyrics_host, "projection.holyrics.host"
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        cfg = self._app_config or AppConfig()
+        self._app_config = cfg
+
+        cleaned_device = req.audio_device_name.strip() if req.audio_device_name else None
+        cleaned_version = req.holyrics_bible_version.strip() if req.holyrics_bible_version else None
+        new_token = req.holyrics_token.strip() if req.holyrics_token else ""
+
+        audio_changed = cfg.audio.device_name != cleaned_device or list(cfg.audio.channels) != list(
+            req.audio_channels
+        )
+
+        cfg.audio.device_name = cleaned_device
+        cfg.audio.channels = list(req.audio_channels)
+        cfg.projection.holyrics.host = validated_host
+        cfg.projection.holyrics.port = req.holyrics_port
+        cfg.projection.holyrics.bible_version = cleaned_version
+        cfg.session.require_operator_confirm_for_commands = (
+            req.require_operator_confirm_for_commands
+        )
+        if new_token:
+            cfg.projection.holyrics.token = new_token
+
+        proj_dict = (
+            cfg.projection.model_dump(mode="python") if new_token else cfg.projection_section_dict()
+        )
+        registry = create_default_projection_registry()
+        try:
+            adapter_name, new_projection = registry.create_from_projection_section(
+                proj_dict,
+                allow_unconfigured_holyrics=True,
+            )
+        except ProjectionRegistryError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        old_projection: ProjectionPort | None = None
+        old_source: TranscriptSource | None = None
+        old_consumer: asyncio.Task[None] | None = None
+
+        async with self._lock:
+            old_projection = self._projection
+            self._projection = new_projection
+            self._adapter_name = adapter_name
+            self._orchestrator.set_projection(new_projection)
+            self._orchestrator.set_require_operator_confirm_for_commands(
+                req.require_operator_confirm_for_commands
+            )
+            if self._config_path is not None:
+                save_app_config(cfg, self._config_path)
+
+            if audio_changed and self._transcript_source_factory is not None:
+                old_source = self._transcript_source
+                old_consumer = self._consumer_task
+                self._transcript_source = self._transcript_source_factory(cfg)
+                self._stream_fatal_error = None
+
+        if old_projection is not None:
+            aclose = getattr(old_projection, "aclose", None)
+            if callable(aclose):
+                res = aclose()
+                if inspect.isawaitable(res):
+                    await res
+
+        if old_source is not None:
+            await old_source.close()
+        if old_consumer is not None:
+            old_consumer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await old_consumer
+        if audio_changed and self._transcript_source_factory is not None:
+            self._consumer_task = asyncio.create_task(
+                self.run_transcript_consumer(), name="transcript-consumer"
+            )
+
+        await self.refresh_health()
+        return self.get_settings()
 
     def snapshot(self) -> SessionSnapshotDTO:
         active_dto = (
@@ -111,15 +298,40 @@ class WebSessionRuntime:
         if isinstance(self._transcript_source, _HasPipelineHealth):
             snap = self._transcript_source.health_snapshot()
             audio = snap.audio
+            stt_status = str(getattr(snap, "stt_status", "ready"))
+            rms_level = float(getattr(audio, "rms_level", 0.0))
+            peak_level = float(getattr(audio, "peak_level", 0.0))
+            speech_active = bool(getattr(snap, "speech_active", False))
+            now = self._clock()
+            has_recent_frames = bool(
+                audio.is_healthy(now, max_gap_seconds=self._audio_max_gap_seconds)
+            )
+            online = (
+                bool(audio.is_running) and has_recent_frames and self._stream_fatal_error is None
+            )
             err = self._stream_fatal_error or snap.last_error or audio.last_status_warning
-            online = bool(audio.is_running) and self._stream_fatal_error is None
             detail = f"{audio.device_name} ({audio.hostapi_name} · {snap.active_device})"
+            if stt_status in ("initializing", "loading_model") and not audio.is_running:
+                if self._stream_fatal_error is None:
+                    detail = f"Carregando modelo STT ({snap.active_device})..."
+                    err = None
+            elif not online and err is None:
+                if not audio.is_running:
+                    err = "Captura de audio parada."
+                elif audio.last_chunk_timestamp is None:
+                    err = "Nenhum quadro de audio recebido da captura."
+                else:
+                    err = "Stream de audio sem quadros recentes (captura estagnada)."
             return AudioHealthDTO(
                 online=online,
                 source_name=source_cls,
                 device_detail=detail,
                 dropped_chunks=int(audio.dropped_chunks),
                 last_error=err,
+                rms_level=rms_level,
+                peak_level=peak_level,
+                speech_active=speech_active,
+                stt_status=stt_status,
             )
 
         return AudioHealthDTO(
@@ -204,6 +416,24 @@ class WebSessionRuntime:
                 await self.refresh_health()
             await asyncio.sleep(self._health_poll_seconds)
 
+    async def run_audio_telemetry_monitor(self) -> None:
+        if self._audio_telemetry_poll_seconds <= 0:
+            return
+        if not isinstance(self._transcript_source, _HasPipelineHealth):
+            return
+        while True:
+            await asyncio.sleep(self._audio_telemetry_poll_seconds)
+            if self._hub.client_count <= 0:
+                continue
+            with contextlib.suppress(Exception):
+                await self._hub.broadcast(
+                    "health_updated",
+                    HealthSummaryDTO(
+                        audio=self.current_audio_health(),
+                        projection=self.current_projection_health(),
+                    ),
+                )
+
     async def adjust_queue_interval(
         self,
         item_id: str,
@@ -217,9 +447,9 @@ class WebSessionRuntime:
                     verse_start=req.verse_start,
                     verse_end=req.verse_end,
                 )
-            except KeyError as exc:
+            except (KeyError, ItemNotPendingError) as exc:
                 raise HTTPException(
-                    status_code=404, detail=f"Item '{item_id}' nao encontrado."
+                    status_code=404, detail=f"Item '{item_id}' nao encontrado ou nao pendente."
                 ) from exc
             except ValueError as exc:
                 await self._record_and_broadcast_error("INVALID_INTERVAL", str(exc))
@@ -248,9 +478,9 @@ class WebSessionRuntime:
                 confirmed = await self._orchestrator.confirm_item(item_id)
             except ProjectionError as exc:
                 await self._raise_mapped_projection_http_error(exc)
-            except KeyError as exc:
+            except (KeyError, ItemNotPendingError) as exc:
                 raise HTTPException(
-                    status_code=404, detail=f"Item '{item_id}' nao encontrado."
+                    status_code=404, detail=f"Item '{item_id}' nao encontrado ou nao pendente."
                 ) from exc
 
             self._mark_projection_healthy()
@@ -278,9 +508,9 @@ class WebSessionRuntime:
         async with self._lock:
             try:
                 discarded = self._orchestrator.discard_item(item_id)
-            except KeyError as exc:
+            except (KeyError, ItemNotPendingError) as exc:
                 raise HTTPException(
-                    status_code=404, detail=f"Item '{item_id}' nao encontrado."
+                    status_code=404, detail=f"Item '{item_id}' nao encontrado ou nao pendente."
                 ) from exc
 
             dto = queue_item_to_dto(discarded, self._catalog)
@@ -296,7 +526,7 @@ class WebSessionRuntime:
 
     async def direct_projection_action(
         self,
-        action: Callable[[], AsyncIterator[None] | Any],
+        action: Callable[[], Awaitable[Any]],
         clears_state: bool = False,
     ) -> ProjectionStatusDTO:
         async with self._lock:
@@ -324,9 +554,19 @@ class WebSessionRuntime:
 
     async def _handle_segment(self, segment: TranscriptSegment) -> None:
         feed_dto = segment_to_dto(segment)
+        auto_projected_status: ProjectionStatusDTO | None = None
         async with self._lock:
             self._upsert_transcript_feed(feed_dto)
-            changed_item = self._orchestrator.ingest_segment(segment)
+            try:
+                changed_item = await self._orchestrator.ingest_segment_async(segment)
+            except ProjectionError as exc:
+                await self._record_projection_error(exc)
+                changed_item = None
+            else:
+                if changed_item is not None and changed_item.status == SuggestionStatus.PROJECTED:
+                    self._mark_projection_healthy()
+                    auto_projected_status = self.projection_status_dto()
+
             queue_payload = (
                 {
                     "queue": [
@@ -341,6 +581,15 @@ class WebSessionRuntime:
         await self._hub.broadcast("transcript_updated", feed_dto)
         if queue_payload is not None:
             await self._hub.broadcast("queue_updated", queue_payload)
+        if auto_projected_status is not None:
+            await self._hub.broadcast("projection_updated", auto_projected_status)
+            await self._hub.broadcast(
+                "health_updated",
+                HealthSummaryDTO(
+                    audio=self.current_audio_health(),
+                    projection=self.current_projection_health(),
+                ),
+            )
 
     def _upsert_transcript_feed(self, item: TranscriptFeedItemDTO) -> None:
         for idx in range(len(self._transcripts) - 1, -1, -1):
@@ -360,7 +609,7 @@ class WebSessionRuntime:
         self._last_error = banner
         await self._hub.broadcast("error_event", banner)
 
-    async def _raise_mapped_projection_http_error(self, exc: ProjectionError) -> None:
+    async def _record_projection_error(self, exc: ProjectionError) -> tuple[str, int]:
         now = time.time()
         self._projection_checked_at = now
         if isinstance(exc, ProjectionOfflineError):
@@ -387,6 +636,10 @@ class WebSessionRuntime:
                 projection=self.current_projection_health(),
             ),
         )
+        return code, status_code
+
+    async def _raise_mapped_projection_http_error(self, exc: ProjectionError) -> None:
+        code, status_code = await self._record_projection_error(exc)
         raise HTTPException(status_code=status_code, detail={"code": code, "message": str(exc)})
 
 
@@ -397,7 +650,11 @@ def create_app(
     projection: ProjectionPort,
     adapter_name: str = "holyrics",
     health_poll_seconds: float = 5.0,
+    audio_telemetry_poll_seconds: float | None = None,
     static_dir: Path = STATIC_DIR,
+    app_config: AppConfig | None = None,
+    config_path: Path | None = None,
+    transcript_source_factory: Callable[[AppConfig], TranscriptSource] | None = None,
 ) -> FastAPI:
     hub = WebSocketHub()
     runtime = WebSessionRuntime(
@@ -408,6 +665,10 @@ def create_app(
         hub=hub,
         adapter_name=adapter_name,
         health_poll_seconds=health_poll_seconds,
+        audio_telemetry_poll_seconds=audio_telemetry_poll_seconds,
+        app_config=app_config,
+        config_path=config_path,
+        transcript_source_factory=transcript_source_factory,
     )
 
     @asynccontextmanager
@@ -415,17 +676,28 @@ def create_app(
         consumer_task = asyncio.create_task(
             runtime.run_transcript_consumer(), name="transcript-consumer"
         )
+        runtime.set_consumer_task(consumer_task)
         health_task = asyncio.create_task(
             runtime.run_health_monitor(), name="projection-health-monitor"
+        )
+        telemetry_task = asyncio.create_task(
+            runtime.run_audio_telemetry_monitor(), name="audio-telemetry-monitor"
         )
         try:
             yield
         finally:
             health_task.cancel()
-            await transcript_source.close()
-            consumer_task.cancel()
+            telemetry_task.cancel()
+            await runtime.transcript_source.close()
+            active_consumer = runtime._consumer_task or consumer_task
+            active_consumer.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.gather(consumer_task, health_task)
+                await asyncio.gather(active_consumer, health_task, telemetry_task)
+            aclose = getattr(runtime.projection, "aclose", None)
+            if callable(aclose):
+                res = aclose()
+                if inspect.isawaitable(res):
+                    await res
 
     app = FastAPI(
         title="Holyrics Voice Pilot",
@@ -456,6 +728,18 @@ def create_app(
             projection=runtime.current_projection_health(),
         )
 
+    @app.get("/api/audio/devices", response_model=AudioDevicesResponseDTO)
+    async def get_audio_devices() -> AudioDevicesResponseDTO:
+        return runtime.list_audio_devices()
+
+    @app.get("/api/settings", response_model=RuntimeSettingsDTO)
+    async def get_runtime_settings() -> RuntimeSettingsDTO:
+        return runtime.get_settings()
+
+    @app.post("/api/settings", response_model=RuntimeSettingsDTO)
+    async def post_runtime_settings(body: UpdateSettingsRequest) -> RuntimeSettingsDTO:
+        return await runtime.update_settings(body)
+
     @app.patch("/api/queue/{item_id}/interval", response_model=QueueItemDTO)
     async def patch_queue_interval(
         item_id: str,
@@ -473,16 +757,16 @@ def create_app(
 
     @app.post("/api/projection/next", response_model=ProjectionStatusDTO)
     async def projection_next() -> ProjectionStatusDTO:
-        return await runtime.direct_projection_action(projection.next_slide)
+        return await runtime.direct_projection_action(runtime.projection.next_slide)
 
     @app.post("/api/projection/previous", response_model=ProjectionStatusDTO)
     async def projection_previous() -> ProjectionStatusDTO:
-        return await runtime.direct_projection_action(projection.previous_slide)
+        return await runtime.direct_projection_action(runtime.projection.previous_slide)
 
     @app.post("/api/projection/clear", response_model=ProjectionStatusDTO)
     async def projection_clear() -> ProjectionStatusDTO:
         return await runtime.direct_projection_action(
-            projection.clear_screen, clears_state=True
+            runtime.projection.clear_screen, clears_state=True
         )
 
     @app.websocket("/ws")
@@ -501,5 +785,8 @@ def create_app(
     return app
 
 
-def run_local_server(app: FastAPI, host: str = "[IP_ADDRESS]", port: int = 8765) -> None:
-    uvicorn.run(app, host=host, port=port, log_level="info")
+def run_local_server(app: FastAPI, host: str = "127.0.0.1", port: int = 8765) -> None:
+    if sys.stdout is None or sys.stderr is None:
+        uvicorn.run(app, host=host, port=port, log_level="info", log_config=None)
+    else:
+        uvicorn.run(app, host=host, port=port, log_level="info")

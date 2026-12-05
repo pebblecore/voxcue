@@ -41,3 +41,10 @@ dist/
 htmlcov/
 .vscode/
 .idea/
+
+# Logs e artefatos de demonstracao/browser
+*.log
+screenshots/
+*.png
+packaging/windows/voxcue.ico
+packaging/windows/Output/

@@ -23,7 +23,7 @@ class RejectReason(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class BibleReference:
-    book_id: int          # 1..66
+    book_id: int  # 1..66
     book_name: str
     chapter: int
     verse_start: int
@@ -45,7 +45,8 @@ class BibleReference:
     def to_holyrics_ids(self, max_verses: int = 100) -> list[str]:
         if self.verse_count > max_verses:
             raise ValueError(
-                f"Intervalo excede o limite permitido de {max_verses} versiculos: {self.verse_count}"
+                f"Intervalo excede o limite permitido de {max_verses} versiculos: "
+                f"{self.verse_count}"
             )
         return [
             f"{self.book_id:02d}{self.chapter:03d}{verse:03d}"

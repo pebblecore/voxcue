@@ -7,6 +7,7 @@ from src.domain.bible.catalog import BibleCatalog
 from src.domain.bible.models import BibleReference
 from src.usecase.ports.projection import ProjectionPort
 from src.usecase.session.queue_manager import (
+    ItemNotPendingError,
     ProjectionState,
     QueueItem,
     SessionOrchestrator,
@@ -60,9 +61,9 @@ class OperatorActionsUseCase:
                 verse_start=verse_start,
                 verse_end=verse_end,
             )
-        except KeyError as exc:
+        except (KeyError, ItemNotPendingError) as exc:
             raise OperatorItemNotFoundError(
-                f"Sugestao '{item_id}' nao encontrada na sessao."
+                f"Sugestao '{item_id}' nao encontrada ou nao esta pendente na sessao."
             ) from exc
         except ValueError as exc:
             raise OperatorInvalidAdjustmentError(str(exc)) from exc
@@ -113,13 +114,13 @@ class OperatorActionsUseCase:
             raise OperatorItemNotFoundError(f"Sugestao '{item_id}' nao esta mais pendente na fila.")
         try:
             return await self._orchestrator.confirm_item(item_id)
-        except KeyError as exc:
+        except (KeyError, ItemNotPendingError) as exc:
             raise OperatorItemNotFoundError(f"Sugestao '{item_id}' nao encontrada.") from exc
 
     def discard_pending_item(self, item_id: str) -> QueueItem:
         try:
             return self._orchestrator.discard_item(item_id)
-        except KeyError as exc:
+        except (KeyError, ItemNotPendingError) as exc:
             raise OperatorItemNotFoundError(f"Sugestao '{item_id}' nao encontrada.") from exc
 
     async def manual_next_slide(self) -> ProjectionStageSnapshot:

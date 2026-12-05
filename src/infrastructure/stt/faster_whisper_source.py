@@ -55,7 +55,7 @@ class WhisperEngineProtocol(Protocol):
 @dataclass(frozen=True, slots=True)
 class FasterWhisperConfig:
     model_size: str = "small"
-    device: str = "auto"                # "auto", "cuda" ou "cpu"
+    device: str = "auto"  # "auto", "cuda" ou "cpu"
     compute_type: str = "int8_float16"  # cai automaticamente para "int8" em CPU
     language: str = "pt"
     beam_size: int = 3
@@ -64,7 +64,7 @@ class FasterWhisperConfig:
     no_speech_threshold: float = 0.65
     compression_ratio_threshold: float = 2.4
     cpu_threads: int = 4
-    download_root: str | None = None    # Mantem pesos fora da arvore versionada do repositorio
+    download_root: str | None = None  # Mantem pesos fora da arvore versionada do repositorio
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +75,9 @@ class SttPipelineHealth:
     active_compute_type: str
     pending_final_jobs: int
     last_error: str | None
+    stt_status: str = "unloaded"
+    speech_active: bool = False
+    vad_probability: float = 0.0
 
 
 class FasterWhisperEngine(WhisperEngineProtocol):
@@ -82,7 +85,7 @@ class FasterWhisperEngine(WhisperEngineProtocol):
 
     def __init__(self, config: FasterWhisperConfig) -> None:
         try:
-            from faster_whisper import WhisperModel  # type: ignore[import-untyped]
+            from faster_whisper import WhisperModel
         except ImportError as exc:
             raise RuntimeError(
                 "Pacote 'faster-whisper' nao instalado. Execute: pip install '.[windows-stt]'"
@@ -92,7 +95,6 @@ class FasterWhisperEngine(WhisperEngineProtocol):
         self._model, self._device, self._compute_type = self._init_model_with_fallback(
             WhisperModel, config
         )
-        self._warmup()
 
     @property
     def active_device(self) -> str:
@@ -131,7 +133,12 @@ class FasterWhisperEngine(WhisperEngineProtocol):
             candidates.append(("cuda", config.compute_type))
         cpu_compute = "int8" if "float16" in config.compute_type else config.compute_type
         candidates.append(("cpu", cpu_compute))
+        if cpu_compute != "float32":
+            candidates.append(("cpu", "float32"))
 
+        silence = np.zeros(
+            3200, dtype=np.float32
+        )  # 200 ms a 16 kHz para validar kernel CTranslate2
         last_err: Exception | None = None
         for dev, ctype in candidates:
             try:
@@ -142,8 +149,17 @@ class FasterWhisperEngine(WhisperEngineProtocol):
                     cpu_threads=config.cpu_threads,
                     download_root=config.download_root,
                 )
+                segments_iter, _info = model.transcribe(
+                    silence,
+                    language=config.language,
+                    beam_size=1,
+                    condition_on_previous_text=False,
+                    vad_filter=False,
+                    without_timestamps=True,
+                )
+                list(segments_iter)
                 logger.info(
-                    "Faster-Whisper inicializado: model='%s' device='%s' compute='%s'",
+                    "Faster-Whisper inicializado e aquecido: model='%s' device='%s' compute='%s'",
                     config.model_size,
                     dev,
                     ctype,
@@ -152,21 +168,14 @@ class FasterWhisperEngine(WhisperEngineProtocol):
             except Exception as exc:
                 last_err = exc
                 logger.warning(
-                    "Nao foi possivel abrir Faster-Whisper em %s (%s): %s. Tentando proximo backend.",
+                    "Nao foi possivel inicializar/aquecer Faster-Whisper em %s (%s): %s. "
+                    "Tentando proximo backend.",
                     dev,
                     ctype,
                     exc,
                 )
 
         raise RuntimeError(f"Falha ao inicializar WhisperModel: {last_err}") from last_err
-
-    def _warmup(self) -> None:
-        """Executa passe curto em silencio para alocar buffers CTranslate2 antes do culto."""
-        silence = np.zeros(3200, dtype=np.float32)  # 200 ms a 16 kHz
-        try:
-            self.transcribe_pcm16k(silence)
-        except Exception:
-            logger.debug("Warmup inicial do Faster-Whisper ignorado.", exc_info=True)
 
 
 class _CoalescingSpeechQueue:
@@ -193,7 +202,9 @@ class _CoalescingSpeechQueue:
                     self._latest_partial = None
                 if len(self._finals) >= self._max_final_backlog:
                     dropped = self._finals.popleft()
-                    logger.warning("Backlog de STT cheio; descartando trecho antigo %s", dropped.utterance_id)
+                    logger.warning(
+                        "Backlog de STT cheio; descartando trecho antigo %s", dropped.utterance_id
+                    )
                 self._finals.append(chunk)
             else:
                 if chunk.utterance_id in self._finalized_ids:
@@ -246,6 +257,7 @@ class FasterWhisperTranscriptSource(TranscriptSource):
         self._capture_thread: threading.Thread | None = None
         self._stt_thread: threading.Thread | None = None
         self._last_error: str | None = None
+        self._stt_status: str = "ready" if engine is not None else "initializing"
         self._last_emitted_final_ts: float = 0.0
         self._closed = False
 
@@ -288,6 +300,9 @@ class FasterWhisperTranscriptSource(TranscriptSource):
             ),
             pending_final_jobs=self._speech_queue.pending_finals_count(),
             last_error=self._last_error,
+            stt_status=self._stt_status,
+            speech_active=self._vad.is_speech_active,
+            vad_probability=self._vad.last_speech_prob,
         )
 
     async def stream(self) -> AsyncIterator[TranscriptSegment]:
@@ -295,7 +310,14 @@ class FasterWhisperTranscriptSource(TranscriptSource):
             raise RuntimeError("FasterWhisperTranscriptSource ja foi encerrada.")
 
         if self._engine is None:
-            self._engine = await asyncio.to_thread(FasterWhisperEngine, self._config)
+            self._stt_status = "loading_model"
+            try:
+                self._engine = await asyncio.to_thread(FasterWhisperEngine, self._config)
+            except Exception as exc:
+                self._stt_status = "error"
+                self._last_error = f"Falha ao carregar Faster-Whisper: {exc}"
+                raise
+        self._stt_status = "ready"
 
         loop = asyncio.get_running_loop()
         out_queue: asyncio.Queue[TranscriptSegment | BaseException | None] = asyncio.Queue()
@@ -370,17 +392,34 @@ class FasterWhisperTranscriptSource(TranscriptSource):
         out_queue: asyncio.Queue[TranscriptSegment | BaseException | None],
     ) -> None:
         assert self._engine is not None
+        consecutive_errors = 0
         try:
             while not self._stop_event.is_set():
                 chunk = self._speech_queue.get()
                 if chunk is None:
                     break
 
-                segment = self._transcribe_speech_chunk(chunk)
+                try:
+                    segment = self._transcribe_speech_chunk(chunk)
+                    consecutive_errors = 0
+                except Exception as exc:
+                    consecutive_errors += 1
+                    self._last_error = f"Erro no STT ({consecutive_errors}/5): {exc}"
+                    logger.exception(
+                        "Falha ao transcrever trecho de audio (%d/5).",
+                        consecutive_errors,
+                    )
+                    if consecutive_errors >= 5:
+                        self._stt_status = "error"
+                        loop.call_soon_threadsafe(out_queue.put_nowait, exc)
+                        break
+                    continue
+
                 if segment is not None:
                     loop.call_soon_threadsafe(out_queue.put_nowait, segment)
         except Exception as exc:
-            self._last_error = f"Erro no worker Faster-Whisper: {exc}"
+            self._stt_status = "error"
+            self._last_error = f"Erro fatal no worker Faster-Whisper: {exc}"
             logger.exception("Falha inesperada no worker de STT.")
             loop.call_soon_threadsafe(out_queue.put_nowait, exc)
         finally:
@@ -404,7 +443,9 @@ class FasterWhisperTranscriptSource(TranscriptSource):
 
             token_prob = min(1.0, max(0.0, math.exp(span.avg_logprob)))
             speech_certainty = min(1.0, max(0.0, 1.0 - span.no_speech_prob))
-            span_conf = (0.65 * token_prob) + (0.20 * speech_certainty) + (0.15 * chunk.mean_speech_prob)
+            span_conf = (
+                (0.65 * token_prob) + (0.20 * speech_certainty) + (0.15 * chunk.mean_speech_prob)
+            )
 
             valid_texts.append(cleaned)
             confidences.append(round(min(1.0, max(0.0, span_conf)), 4))

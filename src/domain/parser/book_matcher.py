@@ -28,7 +28,7 @@ def _levenshtein_similarity(a: str, b: str) -> float:
 class BookMatch:
     book: BookEntry
     start_idx: int
-    end_idx: int       # exclusivo
+    end_idx: int  # exclusivo
     is_ambiguous_tie: bool = False
 
 

@@ -14,6 +14,35 @@ from src.infrastructure.stt.faster_whisper_source import (
     DEFAULT_INITIAL_PROMPT,
     FasterWhisperConfig,
 )
+from src.runtime_paths import get_default_models_dir, is_frozen_exe
+
+PLACEHOLDER_HOSTS = frozenset(
+    {
+        "",
+        "[IP_ADDRESS]",
+        "IP_ADDRESS",
+        "<IP>",
+        "<IP_ADDRESS>",
+        "CHANGEME",
+        "SEU_IP_AQUI",
+        "YOUR_IP",
+    }
+)
+
+
+def validate_non_placeholder_host(value: str, field_name: str) -> str:
+    """Rejeita hosts vazios ou placeholders literais em config.yaml."""
+    cleaned = value.strip()
+    upper = cleaned.upper()
+    is_bracket_placeholder = (
+        cleaned.startswith("[") and cleaned.endswith("]") and ":" not in cleaned
+    )
+    if upper in PLACEHOLDER_HOSTS or is_bracket_placeholder:
+        raise ValueError(
+            f"{field_name} nao pode ser vazio ou placeholder ({value!r}); "
+            "use um host valido (ex.: '127.0.0.1')."
+        )
+    return cleaned
 
 
 class ConfigError(RuntimeError):
@@ -70,11 +99,25 @@ class SessionSectionConfig(BaseModel):
 class HolyricsSectionConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    host: str = "[IP_ADDRESS]"
+    host: str = "127.0.0.1"
     port: int = Field(default=8091, ge=1, le=65535)
     token: str = ""
+    bible_version: str | None = None
     timeout_seconds: float = Field(default=2.0, gt=0.1, le=30.0)
     max_verses_per_request: int = Field(default=100, ge=1, le=100)
+
+    @field_validator("host")
+    @classmethod
+    def _validate_host(cls, value: str) -> str:
+        return validate_non_placeholder_host(value, "projection.holyrics.host")
+
+    @field_validator("bible_version")
+    @classmethod
+    def _normalize_bible_version(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
 
 class ProjectionSectionConfig(BaseModel):
@@ -89,10 +132,15 @@ class ProjectionSectionConfig(BaseModel):
 class WebSectionConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    host: str = "[IP_ADDRESS]"
+    host: str = "127.0.0.1"
     port: int = Field(default=8765, ge=1, le=65535)
     health_poll_seconds: float = Field(default=5.0, ge=0.0, le=120.0)
     open_browser: bool = False
+
+    @field_validator("host")
+    @classmethod
+    def _validate_host(cls, value: str) -> str:
+        return validate_non_placeholder_host(value, "web.host")
 
 
 class AppConfig(BaseModel):
@@ -104,9 +152,10 @@ class AppConfig(BaseModel):
     projection: ProjectionSectionConfig = Field(default_factory=ProjectionSectionConfig)
     web: WebSectionConfig = Field(default_factory=WebSectionConfig)
 
-    def to_wasapi_config(self) -> WasapiCaptureConfig:
+    def to_wasapi_config(self, device_index: int | None = None) -> WasapiCaptureConfig:
         return WasapiCaptureConfig(
             device_name=self.audio.device_name,
+            device_index=device_index,
             input_sample_rate=self.audio.input_sample_rate,
             channels=tuple(self.audio.channels),
             exclusive_mode=self.audio.exclusive_mode,
@@ -123,6 +172,13 @@ class AppConfig(BaseModel):
         )
 
     def to_faster_whisper_config(self) -> FasterWhisperConfig:
+        download_root = self.stt.download_root
+        if download_root is None and (
+            os.name == "nt" or is_frozen_exe() or bool(os.getenv("VOXCUE_DATA_DIR", "").strip())
+        ):
+            models_dir = get_default_models_dir()
+            models_dir.mkdir(parents=True, exist_ok=True)
+            download_root = str(models_dir)
         return FasterWhisperConfig(
             model_size=self.stt.model_size,
             device=self.stt.device,
@@ -134,7 +190,7 @@ class AppConfig(BaseModel):
             no_speech_threshold=self.stt.no_speech_threshold,
             compression_ratio_threshold=self.stt.compression_ratio_threshold,
             cpu_threads=self.stt.cpu_threads,
-            download_root=self.stt.download_root,
+            download_root=download_root,
         )
 
     def projection_section_dict(self) -> dict[str, Any]:
@@ -169,3 +225,28 @@ def load_app_config(path: Path) -> AppConfig:
         return AppConfig.model_validate(parsed)
     except ValidationError as exc:
         raise ConfigError(f"Configuracao invalida em '{path}':\n{exc}") from exc
+
+
+def save_app_config(cfg: AppConfig, path: Path) -> None:
+    """Persiste AppConfig em YAML UTF-8 criando diretorios pai quando necessario."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    serialized = yaml.safe_dump(
+        cfg.model_dump(mode="json"),
+        sort_keys=False,
+        allow_unicode=True,
+    )
+    path.write_text(serialized, encoding="utf-8")
+
+
+def load_or_create_plug_and_play_config(path: Path) -> AppConfig:
+    """Carrega config.yaml existente ou cria configuracao padrao plug-and-play."""
+    if path.exists():
+        return load_app_config(path)
+
+    models_dir = get_default_models_dir()
+    models_dir.mkdir(parents=True, exist_ok=True)
+    cfg = AppConfig()
+    cfg.audio.device_name = None
+    cfg.stt.download_root = str(models_dir)
+    save_app_config(cfg, path)
+    return cfg
