@@ -5,9 +5,10 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from src.config import validate_non_placeholder_host
 from src.domain.bible.models import BibleReference
 from src.infrastructure.projection.holyrics_adapter import HolyricsAdapter
-from src.usecase.ports.projection import ProjectionError, ProjectionPort
+from src.usecase.ports.projection import ProjectionAuthError, ProjectionError, ProjectionPort
 
 logger = logging.getLogger(__name__)
 
@@ -53,11 +54,38 @@ class NullProjectionAdapter(ProjectionPort):
         return True
 
 
+class UnconfiguredProjectionAdapter(ProjectionPort):
+    """Adapter de espera usado no modo desktop plug-and-play antes do token ser informado."""
+
+    _MSG = (
+        "Token do Holyrics ainda nao configurado. Clique em 'Configurar' no topo do painel "
+        "e cole o token gerado na API Server do Holyrics."
+    )
+
+    async def show_verses(self, ref: BibleReference) -> None:
+        del ref
+        raise ProjectionAuthError(self._MSG)
+
+    async def next_slide(self) -> None:
+        raise ProjectionAuthError(self._MSG)
+
+    async def previous_slide(self) -> None:
+        raise ProjectionAuthError(self._MSG)
+
+    async def clear_screen(self) -> None:
+        raise ProjectionAuthError(self._MSG)
+
+    async def health_check(self) -> bool:
+        return False
+
+
 def build_holyrics_adapter(raw_cfg: Mapping[str, Any]) -> HolyricsAdapter:
     """Valida parametros obrigatorios (fail-closed) e instancia o HolyricsAdapter."""
-    host = str(raw_cfg.get("host", "[IP_ADDRESS]")).strip()
-    if not host:
-        raise ProjectionRegistryError("projection.holyrics.host nao pode ser vazio.")
+    raw_host = str(raw_cfg.get("host", "127.0.0.1"))
+    try:
+        host = validate_non_placeholder_host(raw_host, "projection.holyrics.host")
+    except ValueError as exc:
+        raise ProjectionRegistryError(str(exc)) from exc
 
     raw_port = raw_cfg.get("port", 8091)
     try:
@@ -70,7 +98,7 @@ def build_holyrics_adapter(raw_cfg: Mapping[str, Any]) -> HolyricsAdapter:
         )
 
     token = str(raw_cfg.get("token", "")).strip()
-    if token in PLACEHOLDER_TOKENS:
+    if token.upper() in PLACEHOLDER_TOKENS:
         raise ProjectionRegistryError(
             "projection.holyrics.token nao configurado. Preencha o token gerado na API Server "
             "do Holyrics em config.yaml."
@@ -98,12 +126,16 @@ def build_holyrics_adapter(raw_cfg: Mapping[str, Any]) -> HolyricsAdapter:
             "projection.holyrics.max_verses_per_request deve estar entre 1 e 100."
         )
 
+    raw_version = raw_cfg.get("bible_version")
+    bible_version = str(raw_version).strip() or None if raw_version is not None else None
+
     return HolyricsAdapter(
         host=host,
         port=port,
         token=token,
         timeout_seconds=timeout_seconds,
         max_verses_per_request=max_verses,
+        bible_version=bible_version,
     )
 
 
@@ -165,6 +197,8 @@ class ProjectionAdapterRegistry:
     def create_from_projection_section(
         self,
         projection_section: Mapping[str, Any],
+        *,
+        allow_unconfigured_holyrics: bool = False,
     ) -> tuple[str, ProjectionPort]:
         """Resolve active_adapter e seu sub-bloco correspondente a partir de config.yaml."""
         raw_active = projection_section.get("active_adapter", "holyrics")
@@ -179,6 +213,11 @@ class ProjectionAdapterRegistry:
             raise ProjectionRegistryError(
                 f"Secao de configuracao 'projection.{active_key}' deve ser um mapeamento YAML."
             )
+
+        if allow_unconfigured_holyrics and active_key == "holyrics":
+            token = str(sub_cfg.get("token", "")).strip()
+            if token.upper() in PLACEHOLDER_TOKENS:
+                return active_key, UnconfiguredProjectionAdapter()
 
         adapter = self.create(active_key, sub_cfg)
         return active_key, adapter

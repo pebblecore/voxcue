@@ -15,6 +15,17 @@ class BookEntry:
     aliases: tuple[str, ...]
     chapter_verses: tuple[int, ...]  # indice 0 = capitulo 1
     requires_context_without_verse: bool = False
+    requires_explicit_context: bool = False
+
+    def __post_init__(self) -> None:
+        if self.book_id < 1:
+            raise ValueError(f"book_id deve ser positivo, recebido {self.book_id}.")
+        if not self.name.strip():
+            raise ValueError("BookEntry.name nao pode ser vazio.")
+        if not self.chapter_verses or any(v < 1 for v in self.chapter_verses):
+            raise ValueError(
+                f"BookEntry.chapter_verses invalido para '{self.name}': {self.chapter_verses}"
+            )
 
     @property
     def total_chapters(self) -> int:
@@ -27,7 +38,11 @@ class BookEntry:
 
 class BibleCatalog:
     def __init__(self, books: list[BookEntry]) -> None:
-        self._by_id: dict[int, BookEntry] = {b.book_id: b for b in books}
+        self._by_id: dict[int, BookEntry] = {}
+        for book in books:
+            if book.book_id in self._by_id:
+                raise ValueError(f"book_id duplicado no catalogo: {book.book_id}.")
+            self._by_id[book.book_id] = book
         if not self._by_id:
             raise ValueError("Catalogo biblico nao pode estar vazio.")
 
@@ -43,6 +58,7 @@ class BibleCatalog:
                 requires_context_without_verse=bool(
                     item.get("requires_context_without_verse", False)
                 ),
+                requires_explicit_context=bool(item.get("requires_explicit_context", False)),
             )
             for item in raw["books"]
         ]
@@ -83,7 +99,10 @@ class BibleCatalog:
         if verse_start < 1 or end > max_verse:
             return ParseResult(
                 reject_reason=RejectReason.OUT_OF_BOUNDS_VERSE,
-                detail=f"{book.name} {chapter} possui {max_verse} versiculos (recebido {verse_start}-{end}).",
+                detail=(
+                    f"{book.name} {chapter} possui {max_verse} versiculos "
+                    f"(recebido {verse_start}-{end})."
+                ),
             )
 
         return ParseResult(

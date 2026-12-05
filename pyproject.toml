@@ -18,14 +18,21 @@ dependencies = [
     "pydantic>=2.9.0",
     "pyyaml>=6.0.2",
     "numpy>=1.26.0",
+    "scipy>=1.14.0",
 ]
 
 [project.optional-dependencies]
 windows-stt = [
     "sounddevice>=0.5.0",
-    "scipy>=1.14.0",
     "faster-whisper>=1.1.0",
     "silero-vad>=5.1",
+]
+windows-app = [
+    "pystray>=0.19.5",
+    "pillow>=10.4.0",
+]
+build = [
+    "pyinstaller>=6.10.0",
 ]
 dev = [
     "pytest>=8.3.0",
@@ -37,6 +44,7 @@ dev = [
 
 [project.scripts]
 voice-pilot = "src.main:run"
+voxcue-desktop = "src.desktop_tray:run_desktop"
 
 [tool.ruff]
 line-length = 100
@@ -50,6 +58,21 @@ python_version = "3.11"
 strict = true
 packages = ["src"]
 
+[[tool.mypy.overrides]]
+module = [
+    "sounddevice",
+    "silero_vad",
+    "faster_whisper",
+    "torch",
+    "scipy",
+    "scipy.*",
+    "pystray",
+    "PIL",
+    "PIL.*",
+]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]

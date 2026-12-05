@@ -6,21 +6,33 @@ from src.domain.bible.models import VoiceCommand
 COMMAND_PATTERNS: dict[VoiceCommand, tuple[tuple[str, ...], ...]] = {
     VoiceCommand.NEXT: (
         ("proximo", "versiculo"),
+        ("proximo", "verso"),
         ("proximo", "slide"),
         ("passa", "o", "slide"),
+        ("avanca", "o", "slide"),
+        ("avancar", "slide"),
         ("pode", "passar"),
     ),
     VoiceCommand.PREVIOUS: (
         ("versiculo", "anterior"),
+        ("verso", "anterior"),
         ("slide", "anterior"),
+        ("volta", "o", "slide"),
+        ("volta", "1", "versiculo"),
         ("volta", "um", "versiculo"),
+        ("volta", "1", "verso"),
+        ("volta", "um", "verso"),
+        ("voltar", "1", "versiculo"),
+        ("voltar", "um", "versiculo"),
         ("voltar", "slide"),
     ),
     VoiceCommand.CLEAR: (
         ("limpar", "tela"),
+        ("limpar", "a", "tela"),
         ("limpa", "a", "tela"),
         ("remover", "projecao"),
         ("tirar", "da", "tela"),
+        ("tira", "da", "tela"),
     ),
 }
 

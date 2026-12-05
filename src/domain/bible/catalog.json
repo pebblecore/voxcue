@@ -45,6 +45,7 @@
       "name": "Números",
       "aliases": ["numeros", "livro de numeros"],
       "requires_context_without_verse": true,
+      "requires_explicit_context": true,
       "chapter_verses": [
         54, 34, 51, 49, 31, 27, 89, 26, 23, 36,
         35, 16, 33, 45, 41, 50, 13, 32, 22, 29,
@@ -98,6 +99,7 @@
       "name": "1 Samuel",
       "aliases": [
         "1 samuel",
+        "i samuel",
         "1a samuel",
         "1ª samuel",
         "1o samuel",
@@ -119,6 +121,7 @@
       "name": "2 Samuel",
       "aliases": [
         "2 samuel",
+        "ii samuel",
         "2a samuel",
         "2ª samuel",
         "2o samuel",
@@ -139,6 +142,7 @@
       "name": "1 Reis",
       "aliases": [
         "1 reis",
+        "i reis",
         "1a reis",
         "1ª reis",
         "1o reis",
@@ -160,6 +164,7 @@
       "name": "2 Reis",
       "aliases": [
         "2 reis",
+        "ii reis",
         "2a reis",
         "2ª reis",
         "2o reis",
@@ -181,6 +186,7 @@
       "name": "1 Crônicas",
       "aliases": [
         "1 cronicas",
+        "i cronicas",
         "1a cronicas",
         "1ª cronicas",
         "1o cronicas",
@@ -202,6 +208,7 @@
       "name": "2 Crônicas",
       "aliases": [
         "2 cronicas",
+        "ii cronicas",
         "2a cronicas",
         "2ª cronicas",
         "2o cronicas",
@@ -511,6 +518,7 @@
       "name": "1 Coríntios",
       "aliases": [
         "1 corintios",
+        "i corintios",
         "1a corintios",
         "1ª corintios",
         "1o corintios",
@@ -528,6 +536,7 @@
       "name": "2 Coríntios",
       "aliases": [
         "2 corintios",
+        "ii corintios",
         "2a corintios",
         "2ª corintios",
         "2o corintios",
@@ -573,6 +582,7 @@
       "name": "1 Tessalonicenses",
       "aliases": [
         "1 tessalonicenses",
+        "i tessalonicenses",
         "1a tessalonicenses",
         "1ª tessalonicenses",
         "1o tessalonicenses",
@@ -590,6 +600,7 @@
       "name": "2 Tessalonicenses",
       "aliases": [
         "2 tessalonicenses",
+        "ii tessalonicenses",
         "2a tessalonicenses",
         "2ª tessalonicenses",
         "2o tessalonicenses",
@@ -607,6 +618,7 @@
       "name": "1 Timóteo",
       "aliases": [
         "1 timoteo",
+        "i timoteo",
         "1a timoteo",
         "1ª timoteo",
         "1o timoteo",
@@ -624,6 +636,7 @@
       "name": "2 Timóteo",
       "aliases": [
         "2 timoteo",
+        "ii timoteo",
         "2a timoteo",
         "2ª timoteo",
         "2o timoteo",
@@ -669,6 +682,7 @@
       "name": "1 Pedro",
       "aliases": [
         "1 pedro",
+        "i pedro",
         "1a pedro",
         "1ª pedro",
         "1o pedro",
@@ -685,6 +699,7 @@
       "name": "2 Pedro",
       "aliases": [
         "2 pedro",
+        "ii pedro",
         "2a pedro",
         "2ª pedro",
         "2o pedro",
@@ -701,6 +716,7 @@
       "name": "1 João",
       "aliases": [
         "1 joao",
+        "i joao",
         "1a joao",
         "1ª joao",
         "1o joao",
@@ -717,6 +733,7 @@
       "name": "2 João",
       "aliases": [
         "2 joao",
+        "ii joao",
         "2a joao",
         "2ª joao",
         "2o joao",
@@ -733,6 +750,7 @@
       "name": "3 João",
       "aliases": [
         "3 joao",
+        "iii joao",
         "3a joao",
         "3ª joao",
         "3o joao",

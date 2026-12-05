@@ -1,9 +1,11 @@
 # tests/integration/projection/test_holyrics_adapter.py
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import Any
 
+import httpx
 import pytest
 
 from src.domain.bible.models import BibleReference
@@ -155,9 +157,22 @@ def test_projection_registry_validation_and_extensibility() -> None:
             {
                 "active_adapter": "holyrics",
                 "holyrics": {
-                    "host": "[IP_ADDRESS]",
+                    "host": "127.0.0.1",
                     "port": 8091,
                     "token": "PREENCHER_TOKEN_LOCAL",
+                },
+            }
+        )
+
+    # Recusa host placeholder (fail-closed)
+    with pytest.raises(ProjectionRegistryError):
+        registry.create_from_projection_section(
+            {
+                "active_adapter": "holyrics",
+                "holyrics": {
+                    "host": "[IP_ADDRESS]",
+                    "port": 8091,
+                    "token": "valid-token",
                 },
             }
         )
@@ -176,3 +191,68 @@ def test_projection_registry_validation_and_extensibility() -> None:
     )
     assert name == "freeshow"
     assert isinstance(instance, NullProjectionAdapter)
+
+
+async def test_holyrics_token_redacted_in_info_logs_and_exceptions(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret_token = "super-secret-holyrics-token-98765"
+    async with HolyricsMockServer(expected_token=secret_token) as server:
+        adapter = HolyricsAdapter(
+            host=server.host,
+            port=server.port,
+            token=secret_token,
+            timeout_seconds=1.5,
+        )
+        try:
+            with caplog.at_level(logging.INFO, logger="httpx"):
+                await adapter.show_verses(BibleReference(43, "João", 3, 16, 16))
+        finally:
+            await adapter.aclose()
+
+        # Token real alcancou o mock HTTP
+        calls = server.get_calls("ShowVerse")
+        assert len(calls) == 1
+        assert calls[0].token == secret_token
+
+        # Logs INFO do httpx permanecem ativos, mas token foi redigido
+        httpx_records = [r.getMessage() for r in caplog.records if r.name == "httpx"]
+        assert any("ShowVerse" in msg for msg in httpx_records)
+        assert any("***REDACTED***" in msg for msg in httpx_records)
+        assert all(secret_token not in msg for msg in httpx_records)
+
+    # Erro generico httpx.HTTPError tambem redige o token na mensagem da excecao
+    async def _raise_http_error(request: httpx.Request) -> httpx.Response:
+        raise httpx.HTTPError(f"boom calling {request.url}")
+
+    transport = httpx.MockTransport(_raise_http_error)
+    async with httpx.AsyncClient(transport=transport) as custom_client:
+        err_adapter = HolyricsAdapter(
+            host="127.0.0.1",
+            port=8091,
+            token=secret_token,
+            client=custom_client,
+        )
+        with pytest.raises(ProjectionError) as exc_info:
+            await err_adapter.next_slide()
+        assert secret_token not in str(exc_info.value)
+        assert "***REDACTED***" in str(exc_info.value)
+
+
+async def test_holyrics_adapter_optional_bible_version_payload() -> None:
+    async with HolyricsMockServer(expected_token=CONTRACT_TOKEN) as server:
+        ref = BibleReference(43, "João", 3, 16, 16)
+        adapter_with_ver = HolyricsAdapter(
+            host=server.host,
+            port=server.port,
+            token=CONTRACT_TOKEN,
+            bible_version="NVI",
+        )
+        try:
+            await adapter_with_ver.show_verses(ref)
+        finally:
+            await adapter_with_ver.aclose()
+
+        calls = server.get_calls("ShowVerse")
+        assert len(calls) == 1
+        assert calls[0].payload == {"ids": ["43003016"], "version": "NVI"}

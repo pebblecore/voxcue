@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:," />
   <title>Voice Pilot · Operação de Projeção</title>
   <style>
     :root {
@@ -89,6 +90,24 @@
     .pill.online .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
     .pill.offline { color: #fca5a5; border-color: rgba(239, 68, 68, 0.5); background: var(--danger-bg); }
     .pill.offline .dot { background: var(--danger); }
+    .pill.loading { color: #fde68a; border-color: rgba(245, 158, 11, 0.45); background: var(--newest-bg); }
+    .pill.loading .dot { background: var(--newest); }
+    .pill.speaking .dot { background: #38bdf8; box-shadow: 0 0 10px #38bdf8; }
+
+    .vu-meter {
+      width: 44px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .vu-fill {
+      width: 0%;
+      height: 100%;
+      background: linear-gradient(90deg, #10b981 0%, #38bdf8 75%, #f59e0b 100%);
+      transition: width 0.12s linear;
+    }
 
     /* Banner de erro observavel */
     #error-banner {
@@ -206,7 +225,15 @@
     }
 
     @media (max-width: 980px) {
-      main { grid-template-columns: 1fr; }
+      main {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 12px;
+        gap: 12px;
+      }
+      .column-card {
+        min-height: 280px;
+        max-height: none;
+      }
     }
 
     .column-card {
@@ -326,6 +353,15 @@
       font-family: var(--font-mono);
     }
 
+    .source-quote {
+      font-size: 0.83rem;
+      color: var(--muted);
+      border-left: 2px solid var(--border);
+      padding-left: 9px;
+      font-style: italic;
+      overflow-wrap: anywhere;
+    }
+
     /* Controles rapidos de capitulo e versiculos (-1 / +1) */
     .interval-editor {
       display: flex;
@@ -408,6 +444,96 @@
       gap: 16px;
       justify-content: center;
     }
+
+    /* Modal de configuracao plug-and-play */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 8, 14, 0.78);
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 100;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .modal-header h2 { font-size: 1.05rem; }
+    .modal-hint {
+      font-size: 0.84rem;
+      color: #fde68a;
+      background: var(--newest-bg);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: 8px;
+      padding: 8px 10px;
+      display: none;
+    }
+    .modal-hint.visible { display: block; }
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px 12px;
+    }
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .form-field.full { grid-column: 1 / -1; }
+    .form-field label {
+      font-size: 0.76rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .form-field input[type="text"],
+    .form-field input[type="number"],
+    .form-field input[type="password"],
+    .form-field select {
+      width: 100%;
+      font-family: inherit;
+      font-size: 0.88rem;
+      color: var(--text);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 10px;
+    }
+    .form-check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.86rem;
+      color: var(--text);
+    }
+    .modal-meta {
+      font-size: 0.75rem;
+      color: var(--muted);
+      font-family: var(--font-mono);
+      overflow-wrap: anywhere;
+    }
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
   </style>
 </head>
 <body>
@@ -424,6 +550,9 @@
       <div id="audio-pill" class="pill offline">
         <span class="dot"></span>
         <span id="audio-label">Áudio: Verificando...</span>
+        <span class="vu-meter" title="Nível de entrada de áudio">
+          <span id="audio-vu-fill" class="vu-fill"></span>
+        </span>
       </div>
       <div id="proj-pill" class="pill offline">
         <span class="dot"></span>
@@ -431,6 +560,9 @@
       </div>
       <button type="button" id="btn-refresh-health" title="Executar health check imediato">
         Testar Conexão
+      </button>
+      <button type="button" id="btn-open-settings" title="Configurar áudio e Holyrics sem editar YAML">
+        ⚙ Configurar
       </button>
     </div>
   </header>
@@ -488,6 +620,62 @@
     <span><kbd>Del</kbd> Descartar sugestão</span>
   </footer>
 
+  <div id="settings-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <form id="settings-form" class="modal-card">
+      <div class="modal-header">
+        <h2 id="settings-title">Configurar Áudio e Holyrics</h2>
+        <button type="button" id="btn-close-settings">✕</button>
+      </div>
+      <div id="settings-hint" class="modal-hint">
+        Cole o token da API Server do Holyrics e escolha a entrada de áudio para iniciar.
+      </div>
+      <div class="form-grid">
+        <div class="form-field full">
+          <label for="cfg-audio-device">Entrada de Áudio (Mesa / Microfone)</label>
+          <select id="cfg-audio-device">
+            <option value="">Automático (Padrão Windows WASAPI)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label for="cfg-audio-channels">Canal de Áudio</label>
+          <select id="cfg-audio-channels">
+            <option value="1">Canal 1 (Mono)</option>
+            <option value="2">Canal 2 (Mono)</option>
+            <option value="1,2">Canais 1 + 2 (Mix)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label for="cfg-bible-version">Versão Bíblia (opcional)</label>
+          <input id="cfg-bible-version" type="text" placeholder="Ex.: NVI, ARA (ou vazio)" />
+        </div>
+        <div class="form-field">
+          <label for="cfg-holyrics-host">Host Holyrics</label>
+          <input id="cfg-holyrics-host" type="text" value="127.0.0.1" required />
+        </div>
+        <div class="form-field">
+          <label for="cfg-holyrics-port">Porta Holyrics</label>
+          <input id="cfg-holyrics-port" type="number" min="1" max="65535" value="8091" required />
+        </div>
+        <div class="form-field full">
+          <label for="cfg-holyrics-token">Token API Server do Holyrics</label>
+          <input id="cfg-holyrics-token" type="password" autocomplete="off"
+            placeholder="Cole o token gerado em Arquivo > Configurações > API Server" />
+        </div>
+        <div class="form-field full">
+          <label class="form-check">
+            <input id="cfg-confirm-cmds" type="checkbox" checked />
+            <span>Exigir confirmação manual para comandos de voz (Próximo / Anterior / Limpar)</span>
+          </label>
+        </div>
+      </div>
+      <div id="settings-paths" class="modal-meta"></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-cancel-settings">Cancelar</button>
+        <button type="submit" id="btn-save-settings" class="btn-primary">Salvar e Conectar</button>
+      </div>
+    </form>
+  </div>
+
   <script>
     (() => {
       const state = {
@@ -498,6 +686,7 @@
         transcripts: [],
         selectedItemId: null,
         userPinnedSelection: false,
+        inFlightItems: new Set(),
       };
 
       const el = {
@@ -505,6 +694,7 @@
         wsLabel: document.getElementById("ws-label"),
         audioPill: document.getElementById("audio-pill"),
         audioLabel: document.getElementById("audio-label"),
+        audioVuFill: document.getElementById("audio-vu-fill"),
         projPill: document.getElementById("proj-pill"),
         projLabel: document.getElementById("proj-label"),
         errorBanner: document.getElementById("error-banner"),
@@ -548,10 +738,15 @@
           if (!resp.ok) {
             const errData = await resp.json().catch(() => ({}));
             const detail = errData.detail;
-            const msg = typeof detail === "object" && detail !== null
-              ? detail.message || JSON.stringify(detail)
-              : (detail || `HTTP ${resp.status}`);
-            const code = typeof detail === "object" && detail !== null && detail.code
+            let msg = `HTTP ${resp.status}`;
+            if (Array.isArray(detail)) {
+              msg = detail.map((d) => (d && d.msg ? d.msg : JSON.stringify(d))).join("; ");
+            } else if (typeof detail === "object" && detail !== null) {
+              msg = detail.message || JSON.stringify(detail);
+            } else if (detail) {
+              msg = String(detail);
+            }
+            const code = typeof detail === "object" && detail !== null && !Array.isArray(detail) && detail.code
               ? detail.code
               : "API_ERROR";
             showError(code, msg);
@@ -579,9 +774,20 @@
 
       function renderHealth(audio, projection) {
         if (audio) {
-          el.audioPill.className = `pill ${audio.online ? "online" : "offline"}`;
+          const isLoading = audio.stt_status === "loading_model" || audio.stt_status === "initializing";
+          let pillClass = audio.online ? "online" : (isLoading ? "loading" : "offline");
+          if (audio.online && audio.speech_active) pillClass += " speaking";
+          el.audioPill.className = `pill ${pillClass}`;
           const drops = audio.dropped_chunks > 0 ? ` · drops:${audio.dropped_chunks}` : "";
-          el.audioLabel.textContent = `Áudio: ${audio.online ? audio.device_detail : "Offline"}${drops}`;
+          const labelValue = audio.online
+            ? audio.device_detail
+            : (isLoading ? audio.device_detail : "Offline");
+          el.audioLabel.textContent = `Áudio: ${labelValue}${drops}`;
+          el.audioPill.title = audio.last_error || audio.device_detail || "";
+          const meterPct = audio.online
+            ? Math.min(100, Math.round(Math.sqrt(Math.max(0, audio.rms_level || 0)) * 140))
+            : 0;
+          el.audioVuFill.style.width = `${meterPct}%`;
         }
         if (projection) {
           el.projPill.className = `pill ${projection.online ? "online" : "offline"}`;
@@ -589,6 +795,7 @@
             ? `${projection.adapter_name} · Online`
             : `${projection.adapter_name} · Offline`;
           el.projLabel.textContent = `Projeção: ${statusTxt}`;
+          el.projPill.title = projection.last_error_message || statusTxt;
         }
       }
 
@@ -698,6 +905,12 @@
               `;
             }
 
+            const quoteHtml = item.source_text
+              ? `<div class="source-quote">“${escapeHtml(item.source_text)}”</div>`
+              : "";
+            const isBusy = state.inFlightItems.has(item.item_id);
+            const busyAttr = isBusy ? "disabled" : "";
+            const confirmLabel = item.kind === "command" ? "Confirmar" : "Projetar";
             return `
               <article class="${classes}" data-card-id="${escapeHtml(item.item_id)}">
                 <div class="card-top">
@@ -705,13 +918,14 @@
                   <span class="verse-meta">${formatTime(item.created_at)}</span>
                 </div>
                 ${bodyHtml}
+                ${quoteHtml}
                 <div class="card-actions">
-                  <button type="button" data-action="discard" data-item-id="${escapeHtml(item.item_id)}">
+                  <button type="button" data-action="discard" data-item-id="${escapeHtml(item.item_id)}" ${busyAttr}>
                     Descartar <kbd>Del</kbd>
                   </button>
                   <button type="button" class="btn-primary" data-action="confirm"
-                    data-item-id="${escapeHtml(item.item_id)}">
-                    Projetar <kbd>Enter</kbd>
+                    data-item-id="${escapeHtml(item.item_id)}" ${busyAttr}>
+                    ${confirmLabel} <kbd>Enter</kbd>
                   </button>
                 </div>
               </article>
@@ -764,6 +978,18 @@
         });
       }
 
+      async function runItemAction(itemId, action) {
+        if (!itemId || state.inFlightItems.has(itemId)) return;
+        state.inFlightItems.add(itemId);
+        renderQueue();
+        try {
+          await apiCall(`/api/queue/${encodeURIComponent(itemId)}/${action}`, "POST");
+        } finally {
+          state.inFlightItems.delete(itemId);
+          renderQueue();
+        }
+      }
+
       /* Delegacao de eventos nos cards da fila */
       el.queueList.addEventListener("click", async (ev) => {
         const actionBtn = ev.target.closest("[data-action]");
@@ -784,12 +1010,8 @@
 
         state.selectedItemId = itemId;
 
-        if (action === "confirm") {
-          await apiCall(`/api/queue/${encodeURIComponent(itemId)}/confirm`, "POST");
-          return;
-        }
-        if (action === "discard") {
-          await apiCall(`/api/queue/${encodeURIComponent(itemId)}/discard`, "POST");
+        if (action === "confirm" || action === "discard") {
+          await runItemAction(itemId, action);
           return;
         }
 
@@ -840,8 +1062,109 @@
         el.errorBanner.classList.remove("visible");
       });
 
+      /* Modal de configuracao plug-and-play */
+      const settingsModal = document.getElementById("settings-modal");
+      const settingsForm = document.getElementById("settings-form");
+      const settingsHint = document.getElementById("settings-hint");
+      const settingsPaths = document.getElementById("settings-paths");
+      const cfgAudioDevice = document.getElementById("cfg-audio-device");
+      const cfgAudioChannels = document.getElementById("cfg-audio-channels");
+      const cfgHolyricsHost = document.getElementById("cfg-holyrics-host");
+      const cfgHolyricsPort = document.getElementById("cfg-holyrics-port");
+      const cfgHolyricsToken = document.getElementById("cfg-holyrics-token");
+      const cfgBibleVersion = document.getElementById("cfg-bible-version");
+      const cfgConfirmCmds = document.getElementById("cfg-confirm-cmds");
+
+      function isSettingsOpen() {
+        return settingsModal.classList.contains("open");
+      }
+
+      function closeSettingsModal() {
+        settingsModal.classList.remove("open");
+      }
+
+      async function openSettingsModal(showWelcomeHint = false) {
+        settingsHint.classList.toggle("visible", showWelcomeHint);
+        const [settingsData, devicesData] = await Promise.all([
+          apiCall("/api/settings", "GET"),
+          apiCall("/api/audio/devices", "GET"),
+        ]);
+        if (devicesData) {
+          const opts = ['<option value="">Automático (Padrão Windows WASAPI)</option>'];
+          for (const dev of devicesData.devices || []) {
+            const tag = dev.is_wasapi ? "WASAPI" : dev.hostapi;
+            const label = `${dev.name} (${tag} · ${dev.max_input_channels}ch)`;
+            opts.push(`<option value="${escapeHtml(dev.name)}">${escapeHtml(label)}</option>`);
+          }
+          cfgAudioDevice.innerHTML = opts.join("");
+        }
+        if (settingsData) {
+          const wantedDev = settingsData.audio_device_name || "";
+          if (wantedDev && ![...cfgAudioDevice.options].some((o) => o.value === wantedDev)) {
+            const opt = document.createElement("option");
+            opt.value = wantedDev;
+            opt.textContent = `${wantedDev} (configurado)`;
+            cfgAudioDevice.appendChild(opt);
+          }
+          cfgAudioDevice.value = wantedDev;
+          const chKey = (settingsData.audio_channels || [1]).join(",");
+          cfgAudioChannels.value = ["1", "2", "1,2"].includes(chKey) ? chKey : "1";
+          cfgHolyricsHost.value = settingsData.holyrics_host || "127.0.0.1";
+          cfgHolyricsPort.value = String(settingsData.holyrics_port || 8091);
+          cfgBibleVersion.value = settingsData.holyrics_bible_version || "";
+          cfgConfirmCmds.checked = Boolean(settingsData.require_operator_confirm_for_commands);
+          cfgHolyricsToken.value = "";
+          cfgHolyricsToken.placeholder = settingsData.token_configured
+            ? "Já configurado (deixe em branco para manter o atual)"
+            : "Cole o token gerado na API Server do Holyrics";
+          settingsPaths.textContent = `Modelos STT: ${settingsData.models_dir}`;
+        }
+        settingsModal.classList.add("open");
+      }
+
+      document.getElementById("btn-open-settings").addEventListener("click", () => {
+        openSettingsModal(false);
+      });
+      document.getElementById("btn-close-settings").addEventListener("click", closeSettingsModal);
+      document.getElementById("btn-cancel-settings").addEventListener("click", closeSettingsModal);
+
+      settingsForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const saveBtn = document.getElementById("btn-save-settings");
+        saveBtn.disabled = true;
+        try {
+          const channels = cfgAudioChannels.value
+            .split(",")
+            .map((v) => Number(v.trim()))
+            .filter((n) => Number.isInteger(n) && n >= 1);
+          const updated = await apiCall("/api/settings", "POST", {
+            audio_device_name: cfgAudioDevice.value || null,
+            audio_channels: channels.length ? channels : [1],
+            holyrics_host: cfgHolyricsHost.value.trim(),
+            holyrics_port: Number(cfgHolyricsPort.value),
+            holyrics_token: cfgHolyricsToken.value.trim() || null,
+            holyrics_bible_version: cfgBibleVersion.value.trim() || null,
+            require_operator_confirm_for_commands: cfgConfirmCmds.checked,
+          });
+          if (updated) {
+            el.errorBanner.classList.remove("visible");
+            closeSettingsModal();
+          }
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+
       /* Atalhos globais dedicados para operacao ao vivo */
       window.addEventListener("keydown", (ev) => {
+        if (isSettingsOpen()) {
+          if (ev.key === "Escape") {
+            ev.preventDefault();
+            closeSettingsModal();
+          }
+          return;
+        }
+
         const tag = document.activeElement ? document.activeElement.tagName : "";
         const inFormControl = tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
 
@@ -856,10 +1179,10 @@
 
         if (ev.key === "Enter" && state.selectedItemId) {
           ev.preventDefault();
-          apiCall(`/api/queue/${encodeURIComponent(state.selectedItemId)}/confirm`, "POST");
+          runItemAction(state.selectedItemId, "confirm");
         } else if (ev.key === "Delete" && state.selectedItemId) {
           ev.preventDefault();
-          apiCall(`/api/queue/${encodeURIComponent(state.selectedItemId)}/discard`, "POST");
+          runItemAction(state.selectedItemId, "discard");
         } else if (ev.key === "ArrowRight") {
           ev.preventDefault();
           apiCall("/api/projection/next", "POST");
@@ -869,14 +1192,14 @@
         } else if (ev.key === "ArrowDown" && state.queue.length > 0) {
           ev.preventDefault();
           const curIdx = state.queue.findIndex((it) => it.item_id === state.selectedItemId);
-          const nextIdx = Math.min(state.queue.length - 1, curIdx + 1);
+          const nextIdx = curIdx < 0 ? 0 : Math.min(state.queue.length - 1, curIdx + 1);
           state.selectedItemId = state.queue[nextIdx].item_id;
           state.userPinnedSelection = nextIdx > 0;
           renderQueue();
         } else if (ev.key === "ArrowUp" && state.queue.length > 0) {
           ev.preventDefault();
           const curIdx = state.queue.findIndex((it) => it.item_id === state.selectedItemId);
-          const prevIdx = Math.max(0, curIdx - 1);
+          const prevIdx = curIdx < 0 ? 0 : Math.max(0, curIdx - 1);
           state.selectedItemId = state.queue[prevIdx].item_id;
           state.userPinnedSelection = prevIdx > 0;
           renderQueue();
@@ -942,6 +1265,16 @@
       }
 
       connectWebSocket();
+
+      /* No modo desktop plug-and-play, abre configuracao guiada se token ainda nao foi informado */
+      fetch("/api/settings")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((cfg) => {
+          if (cfg && cfg.config_path && !cfg.token_configured) {
+            openSettingsModal(true);
+          }
+        })
+        .catch(() => {});
     })();
   </script>
 </body>

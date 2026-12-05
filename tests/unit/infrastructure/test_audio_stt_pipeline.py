@@ -26,6 +26,7 @@ from src.infrastructure.audio.wasapi_capture import (
 from src.infrastructure.stt.faster_whisper_source import (
     DecodedSpan,
     FasterWhisperConfig,
+    FasterWhisperEngine,
     FasterWhisperTranscriptSource,
     WhisperEngineProtocol,
     _CoalescingSpeechQueue,
@@ -445,6 +446,165 @@ async def test_faster_whisper_transcript_source_end_to_end_pipeline(
     health = source.health_snapshot()
     assert health.model_loaded is True
     assert health.active_device == "cpu"
+    assert health.stt_status == "ready"
     assert health.last_error is None
 
+    await source.close()
+
+
+def test_wasapi_samplerate_fallback_non_wasapi_and_device_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_sd = FakeSoundDeviceModule()
+    rejected_rates: list[float] = []
+    orig_input_stream = fake_sd.InputStream
+
+    def _reject_48k_input_stream(**kwargs: Any) -> FakeInputStream:
+        if float(kwargs["samplerate"]) == 48000.0:
+            rejected_rates.append(float(kwargs["samplerate"]))
+            raise RuntimeError("Invalid sample rate")
+        return orig_input_stream(**kwargs)
+
+    fake_sd.InputStream = _reject_48k_input_stream  # type: ignore[method-assign]
+    monkeypatch.setattr(wasapi_mod, "_import_sounddevice", lambda: fake_sd)
+
+    # Seleciona explicitamente indice 0 (MME, default_samplerate=44100.0):
+    # - nao passa WasapiSettings porque hostapi e MME
+    # - cai de 48000 para 44100 e calcula RMS/peak nos quadros 16k
+    cfg = WasapiCaptureConfig(device_index=0, input_sample_rate=48000, channels=(1,))
+    capture = WasapiAudioCapture(cfg, clock=lambda: 10.0)
+    capture.start()
+
+    assert rejected_rates == [48000.0]
+    assert fake_sd.active_stream is not None
+    assert fake_sd.active_stream.samplerate == 44100.0
+    assert fake_sd.active_stream.extra_settings is None
+
+    # Injeta 1 bloco de 44.1 kHz suficiente para >= 512 amostras em 16 kHz (ex.: 2205 amostras)
+    sine = (0.5 * np.ones((2205, 1), dtype=np.float32)).astype(np.float32)
+    capture.push_raw_chunk_for_test(sine, captured_at=10.05)
+    frame = next(capture.iter_frames_16k())
+    assert frame.samples.shape == (512,)
+
+    snap = capture.health_snapshot()
+    assert snap.input_sample_rate == 44100
+    assert snap.rms_level > 0.2
+    assert snap.peak_level > 0.2
+
+    capture.stop()
+
+    with pytest.raises(AudioCaptureError, match="fora do intervalo"):
+        resolve_wasapi_input_device(fake_sd, None, preferred_index=99)
+
+    with pytest.raises(AudioCaptureError, match="nao possui canais de entrada"):
+        resolve_wasapi_input_device(fake_sd, None, preferred_index=2)
+
+
+def test_import_sounddevice_missing_portaudio_raises_typed_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _raise_oserror(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "sounddevice":
+            raise OSError("PortAudio library not found")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _raise_oserror)
+    with pytest.raises(AudioCaptureError, match="PortAudio"):
+        wasapi_mod._import_sounddevice()
+
+
+def test_faster_whisper_cuda_warmup_failure_falls_back_to_cpu() -> None:
+    attempts: list[tuple[str, str]] = []
+
+    class _FakeModel:
+        def __init__(self, _size: str, *, device: str, compute_type: str, **_kw: Any) -> None:
+            attempts.append((device, compute_type))
+            self._device = device
+
+        def transcribe(self, _audio: NDArray[np.float32], **_kw: Any) -> tuple[list[Any], None]:
+            if self._device == "cuda":
+                raise RuntimeError("Library cublas64_12.dll is not found")
+            return [], None
+
+    model, dev, ctype = FasterWhisperEngine._init_model_with_fallback(
+        _FakeModel,
+        FasterWhisperConfig(device="auto", compute_type="int8_float16"),
+    )
+    assert model is not None
+    assert attempts == [("cuda", "int8_float16"), ("cpu", "int8")]
+    assert (dev, ctype) == ("cpu", "int8")
+
+
+async def test_stt_worker_survives_single_chunk_error_and_reports_vad_telemetry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_sd = FakeSoundDeviceModule()
+    monkeypatch.setattr(wasapi_mod, "_import_sounddevice", lambda: fake_sd)
+
+    probs = ([0.90] * 10 + [0.02] * 14) * 2
+    scorer = ScriptedVadScorer(probs)
+    vad = VadSpeechSegmenter(
+        VadConfig(min_speech_ms=250, min_silence_ms=450, partial_emit_interval_seconds=None),
+        scorer=scorer,
+    )
+
+    class _FlakyOnceEngine(WhisperEngineProtocol):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        @property
+        def active_device(self) -> str:
+            return "cpu"
+
+        @property
+        def active_compute_type(self) -> str:
+            return "int8"
+
+        def transcribe_pcm16k(self, audio: NDArray[np.float32]) -> list[DecodedSpan]:
+            del audio
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("transient decode glitch")
+            return [
+                DecodedSpan(
+                    text="Romanos oito vinte e oito",
+                    avg_logprob=-0.1,
+                    no_speech_prob=0.02,
+                    compression_ratio=1.2,
+                )
+            ]
+
+    clock_val = 700.0
+    capture = WasapiAudioCapture(
+        WasapiCaptureConfig(input_sample_rate=48000, channels=(1,)),
+        clock=lambda: clock_val,
+    )
+    source = FasterWhisperTranscriptSource(
+        capture=capture,
+        vad=vad,
+        stt_config=FasterWhisperConfig(emit_partials=False),
+        engine=_FlakyOnceEngine(),
+    )
+    assert source.health_snapshot().stt_status == "ready"
+
+    stream_iter = aiter(source.stream())
+
+    async def _feed() -> None:
+        nonlocal clock_val
+        while fake_sd.active_stream is None or not fake_sd.active_stream.started:
+            await asyncio.sleep(0.005)
+        block = np.ones((1536, 1), dtype=np.float32) * 0.2
+        for step in range(48):
+            clock_val = 700.0 + ((step + 1) * 0.032)
+            fake_sd.active_stream.emit_pcm(block)
+
+    feeder = asyncio.create_task(_feed())
+    seg = await asyncio.wait_for(anext(stream_iter), timeout=3.0)
+    await feeder
+    assert seg.text == "Romanos oito vinte e oito"
+    assert vad.last_speech_prob >= 0.0
     await source.close()

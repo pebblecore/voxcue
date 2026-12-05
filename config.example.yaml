@@ -25,6 +25,7 @@ projection:
     host: "127.0.0.1"
     port: 8091
     token: "PREENCHER_TOKEN_LOCAL"
+    bible_version: null                # opcional: ex. "NVI", "ARA", "NTLH" (null = versao padrao do Holyrics)
     timeout_seconds: 2.0
     max_verses_per_request: 100
 

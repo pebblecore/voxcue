@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.domain.bible.catalog import BibleCatalog
 from src.domain.bible.models import BibleReference, VoiceCommand
@@ -50,6 +50,7 @@ class QueueItemDTO(BaseModel):
     reference: BibleReferenceDTO | None = None
     command: VoiceCommand | None = None
     operator_modified: bool = False
+    source_text: str | None = None
 
 
 class TranscriptFeedItemDTO(BaseModel):
@@ -70,6 +71,10 @@ class AudioHealthDTO(BaseModel):
     device_detail: str
     dropped_chunks: int = 0
     last_error: str | None = None
+    rms_level: float = 0.0
+    peak_level: float = 0.0
+    speech_active: bool = False
+    stt_status: str = "ready"
 
 
 class ProjectionHealthDTO(BaseModel):
@@ -124,6 +129,59 @@ class AdjustIntervalRequest(BaseModel):
     verse_end: int = Field(ge=1, le=176)
 
 
+class AudioInputDeviceDTO(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    device_index: int
+    name: str
+    hostapi: str
+    max_input_channels: int
+    default_samplerate: int
+    is_wasapi: bool
+
+
+class AudioDevicesResponseDTO(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    available: bool
+    devices: list[AudioInputDeviceDTO]
+    detail: str | None = None
+
+
+class RuntimeSettingsDTO(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    audio_device_name: str | None = None
+    audio_channels: list[int]
+    holyrics_host: str
+    holyrics_port: int
+    token_configured: bool
+    token_masked: str
+    holyrics_bible_version: str | None = None
+    require_operator_confirm_for_commands: bool
+    models_dir: str
+    config_path: str | None = None
+
+
+class UpdateSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    audio_device_name: str | None = None
+    audio_channels: list[int] = Field(default_factory=lambda: [1], min_length=1)
+    holyrics_host: str = "127.0.0.1"
+    holyrics_port: int = Field(default=8091, ge=1, le=65535)
+    holyrics_token: str | None = None
+    holyrics_bible_version: str | None = None
+    require_operator_confirm_for_commands: bool = True
+
+    @field_validator("audio_channels")
+    @classmethod
+    def _validate_positive_channels(cls, value: list[int]) -> list[int]:
+        if any(ch < 1 for ch in value):
+            raise ValueError("audio_channels deve conter indices 1-based positivos.")
+        return value
+
+
 class WsEventDTO(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -166,6 +224,7 @@ def queue_item_to_dto(item: QueueItem, catalog: BibleCatalog) -> QueueItemDTO:
             reference=reference_to_dto(item.reference, catalog),
             command=None,
             operator_modified=item.operator_modified,
+            source_text=item.source_text,
         )
     return QueueItemDTO(
         item_id=item.item_id,
@@ -176,6 +235,7 @@ def queue_item_to_dto(item: QueueItem, catalog: BibleCatalog) -> QueueItemDTO:
         reference=None,
         command=item.command,
         operator_modified=item.operator_modified,
+        source_text=item.source_text,
     )
 
 

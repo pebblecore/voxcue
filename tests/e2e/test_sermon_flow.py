@@ -98,7 +98,7 @@ def sermon_catalog() -> BibleCatalog:
 
 
 async def test_full_sermon_session_e2e(sermon_catalog: BibleCatalog) -> None:
-    """Valida a jornada E2E completa com FakeTranscriptSource, API do Operador e HolyricsMockServer."""
+    """Valida a jornada E2E completa com FakeTranscriptSource, UI API e HolyricsMockServer."""
     fake_source, phases = FakeTranscriptSource.from_fixture_file(FIXTURE_PATH, preload_all=False)
 
     async with HolyricsMockServer(expected_token=TEST_TOKEN) as mock_holyrics:
@@ -137,7 +137,7 @@ async def test_full_sermon_session_e2e(sermon_catalog: BibleCatalog) -> None:
             assert health_resp.json()["projection"]["online"] is True
             assert health_resp.json()["audio"]["online"] is True
 
-            # 1. Fase 1: comando em IDLE, homonimo ("Joao falou tres vezes"), incompleto e versiculo 90
+            # 1. Fase 1: comando em IDLE, homonimo ("Joao falou tres vezes") e versiculo 90
             await fake_source.push_many_and_wait(phases["phase_1_noise_and_rejections"])
             state_p1 = (await client.get("/api/state")).json()
             assert len(state_p1["transcripts"]) == 4
@@ -163,6 +163,7 @@ async def test_full_sermon_session_e2e(sermon_catalog: BibleCatalog) -> None:
             assert pending_item["item_id"] == item_id
             assert pending_item["status"] == "PENDING"
             assert pending_item["reference"]["formatted"] == "1 Coríntios 13:4-6"
+            assert "primeira Coríntios" in pending_item["source_text"]
 
             # 4. Operador ajusta verse_end (+1 -> 4-7) e sistema protege contra parcial atrasada
             patch_resp = await client.patch(
@@ -203,7 +204,7 @@ async def test_full_sermon_session_e2e(sermon_catalog: BibleCatalog) -> None:
             assert state_p3["queue"] == []
             assert len(mock_holyrics.get_calls("ShowVerse")) == 1
 
-            # 6. Fase 4: comandos de navegacao ao vivo (NEXT / PREVIOUS) exigem confirmacao + descarte
+            # 6. Fase 4: comandos ao vivo (NEXT / PREVIOUS) exigem confirmacao + descarte
             await fake_source.push_many_and_wait(phases["phase_4_live_navigation"])
             state_nav1 = (await client.get("/api/state")).json()
             assert len(state_nav1["queue"]) == 1
@@ -235,6 +236,12 @@ async def test_full_sermon_session_e2e(sermon_catalog: BibleCatalog) -> None:
             discard_resp = await client.post(f"/api/queue/{distractor['item_id']}/discard")
             assert discard_resp.status_code == 200
             assert len(mock_holyrics.get_calls("ShowVerse")) == 1
+
+            # Re-citacao de Joao 3:16 apenas 3s apos descarte reentra normalmente na fila
+            await fake_source.push_many_and_wait(phases["phase_4_recitation_after_discard"])
+            recited = (await client.get("/api/state")).json()["queue"][0]
+            assert recited["reference"]["formatted"] == "João 3:16"
+            await client.post(f"/api/queue/{recited['item_id']}/discard")
 
             # 7. Fase 5: leitura do Salmo 119:105 seguida de comando CLEAR e retorno a IDLE
             await fake_source.push_many_and_wait(phases["phase_5_closing_psalm"])
@@ -268,7 +275,7 @@ async def test_full_sermon_session_e2e(sermon_catalog: BibleCatalog) -> None:
 async def test_e2e_holyrics_errors_are_observable_and_preserve_pending_item(
     sermon_catalog: BibleCatalog,
 ) -> None:
-    """Garante que erro de token e Holyrics offline sao reportados na UI sem perder o item da fila."""
+    """Garante que erro de token e Holyrics offline aparecem na UI sem perder item da fila."""
     fake_source = FakeTranscriptSource()
 
     async with HolyricsMockServer(expected_token="token-correto-no-servidor") as mock_holyrics:
@@ -393,3 +400,95 @@ def test_e2e_websocket_realtime_events(sermon_catalog: BibleCatalog) -> None:
             assert "queue_updated" in received_types
             assert "projection_updated" in received_types
             assert mock_holyrics.displayed_verse_ids == ["57001006"]
+
+
+async def test_e2e_invalid_patch_preserves_pending_and_auto_commands_setting(
+    sermon_catalog: BibleCatalog,
+) -> None:
+    """Valida erro 422 preservando item pendente e execucao automatica de comandos em DISPLAYING."""
+    fake_source = FakeTranscriptSource()
+
+    async with HolyricsMockServer(expected_token=TEST_TOKEN) as mock_holyrics:
+        adapter = HolyricsAdapter(
+            host=mock_holyrics.host,
+            port=mock_holyrics.port,
+            token=TEST_TOKEN,
+            timeout_seconds=1.5,
+        )
+        orchestrator = SessionOrchestrator(
+            catalog=sermon_catalog,
+            parser=TranscriptParser(sermon_catalog),
+            projection=adapter,
+            cooldown_seconds=45.0,
+            ignore_commands_when_idle=True,
+            require_operator_confirm_for_commands=False,
+        )
+        app = create_app(
+            catalog=sermon_catalog,
+            orchestrator=orchestrator,
+            transcript_source=fake_source,
+            projection=adapter,
+            health_poll_seconds=0.0,
+        )
+
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://localhost",
+            ) as client,
+        ):
+            # Em IDLE, comando e ignorado mesmo com require_operator_confirm_for_commands=False
+            await fake_source.push_and_wait(
+                TranscriptSegment("seg-auto-1", "próximo slide", 10.0, True, 0.95)
+            )
+            assert mock_holyrics.get_calls("ActionNext") == []
+
+            # Referencia biblica entra na fila (nunca auto-projeta)
+            await fake_source.push_and_wait(
+                TranscriptSegment(
+                    "seg-auto-2",
+                    "Abram em primeira Coríntios capítulo treze versículo quatro",
+                    20.0,
+                    True,
+                    0.96,
+                )
+            )
+            item_id = (await client.get("/api/state")).json()["queue"][0]["item_id"]
+
+            # PATCH invalido (versiculo 99) retorna 422 com banner e preserva item pendente
+            bad_patch = await client.patch(
+                f"/api/queue/{item_id}/interval",
+                json={"chapter": 13, "verse_start": 4, "verse_end": 99},
+            )
+            assert bad_patch.status_code == 422
+            snap = (await client.get("/api/state")).json()
+            assert snap["last_error"]["code"] == "INVALID_INTERVAL"
+            assert len(snap["queue"]) == 1
+            assert snap["queue"][0]["reference"]["formatted"] == "1 Coríntios 13:4"
+
+            # Confirma referencia para entrar em DISPLAYING
+            assert (await client.post(f"/api/queue/{item_id}/confirm")).status_code == 200
+            # Re-editar item ja projetado retorna 404
+            stale_patch = await client.patch(
+                f"/api/queue/{item_id}/interval",
+                json={"chapter": 13, "verse_start": 4, "verse_end": 5},
+            )
+            assert stale_patch.status_code == 404
+
+            # Em DISPLAYING com confirmacao desabilitada, NEXT, PREVIOUS e CLEAR auto-executam
+            await fake_source.push_and_wait(
+                TranscriptSegment("seg-auto-3", "próximo versículo", 30.0, True, 0.95)
+            )
+            assert len(mock_holyrics.get_calls("ActionNext")) == 1
+
+            await fake_source.push_and_wait(
+                TranscriptSegment("seg-auto-4", "volta um versículo", 35.0, True, 0.95)
+            )
+            assert len(mock_holyrics.get_calls("ActionPrevious")) == 1
+
+            await fake_source.push_and_wait(
+                TranscriptSegment("seg-auto-5", "limpar tela", 40.0, True, 0.95)
+            )
+            assert len(mock_holyrics.get_calls("CloseCurrentPresentation")) == 1
+            assert (await client.get("/api/state")).json()["projection_state"] == "IDLE"

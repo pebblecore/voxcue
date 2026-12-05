@@ -101,6 +101,15 @@
       "note": "Citacao rapida que o operador decide descartar na fila sem projetar."
     },
     {
+      "phase": "phase_4_recitation_after_discard",
+      "segment_id": "seg-015b",
+      "timestamp": 1045.0,
+      "is_final": true,
+      "confidence": 0.96,
+      "text": "Agora sim, vamos abrir em João capítulo três versículo dezesseis",
+      "note": "Recitacao de Joao 3:16 apenas 3s apos descarte (dentro de 45s): cooldown liberado permite reentrada na fila."
+    },
+    {
       "phase": "phase_5_closing_psalm",
       "segment_id": "seg-016",
       "timestamp": 1048.0,

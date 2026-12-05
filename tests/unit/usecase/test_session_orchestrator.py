@@ -14,6 +14,7 @@ from src.usecase.session.operator_actions import (
     OperatorItemNotFoundError,
 )
 from src.usecase.session.queue_manager import (
+    ItemNotPendingError,
     ProjectionState,
     SessionOrchestrator,
     SuggestionStatus,
@@ -68,6 +69,7 @@ def session_env(
         projection=stub,
         cooldown_seconds=45.0,
         ignore_commands_when_idle=True,
+        require_operator_confirm_for_commands=True,
     )
     operator = OperatorActionsUseCase(
         catalog=unit_catalog,
@@ -88,7 +90,12 @@ def test_cooldown_blocks_duplicates_within_window_and_releases_after(
     assert first is not None
     assert first.status == SuggestionStatus.PENDING
 
-    # Mesma chave canonica 20s depois -> bloqueada pelo cooldown de 45s
+    # Parcial e final com mesma chave canonica 20s depois -> bloqueados pelo cooldown de 45s
+    dup_partial = orchestrator.ingest_segment(
+        TranscriptSegment("seg-2p", "João três dezesseis", 118.0, False, 0.85)
+    )
+    assert dup_partial is None
+
     dup = orchestrator.ingest_segment(
         TranscriptSegment("seg-2", "João três dezesseis", 120.0, True, 0.96)
     )
@@ -110,7 +117,28 @@ def test_cooldown_blocks_duplicates_within_window_and_releases_after(
     assert len(orchestrator.pending_items) == 3
 
 
-def test_partial_to_final_consolidation_and_operator_lock(
+def test_discard_releases_cooldown_for_legitimate_recitation(
+    session_env: tuple[SessionOrchestrator, OperatorActionsUseCase, RecordingProjectionStub],
+) -> None:
+    orchestrator, operator, _stub = session_env
+
+    item = orchestrator.ingest_segment(
+        TranscriptSegment("seg-d1", "João três dezesseis", 200.0, True, 0.95)
+    )
+    assert item is not None
+    operator.discard_pending_item(item.item_id)
+    assert orchestrator.pending_items == []
+
+    # Re-citacao apenas 5s depois deve ser aceita normalmente apos o descarte
+    recited = orchestrator.ingest_segment(
+        TranscriptSegment("seg-d2", "João capítulo três versículo dezesseis", 205.0, True, 0.96)
+    )
+    assert recited is not None
+    assert recited.item_id != item.item_id
+    assert len(orchestrator.pending_items) == 1
+
+
+def test_partial_to_final_consolidation_and_monotonic_protection(
     session_env: tuple[SessionOrchestrator, OperatorActionsUseCase, RecordingProjectionStub],
 ) -> None:
     orchestrator, operator, _stub = session_env
@@ -131,6 +159,15 @@ def test_partial_to_final_consolidation_and_operator_lock(
     assert final.reference is not None
     assert final.reference.format_display() == "Romanos 8:28-30"
 
+    # Parcial atrasada do mesmo segment_id NAO regride item ja consolidado como PENDING
+    late_partial_before_edit = orchestrator.ingest_segment(
+        TranscriptSegment("seg-10", "Romanos oito vinte e oito", 201.3, False, 0.70)
+    )
+    assert late_partial_before_edit is not None
+    assert late_partial_before_edit.status == SuggestionStatus.PENDING
+    assert late_partial_before_edit.reference is not None
+    assert late_partial_before_edit.reference.format_display() == "Romanos 8:28-30"
+
     # Operador edita fim para 31; eventos atrasados do mesmo segment_id nao regridem a edicao
     edited = operator.step_interval(final.item_id, end_delta=1)
     assert edited.operator_modified is True
@@ -144,8 +181,17 @@ def test_partial_to_final_consolidation_and_operator_lock(
     assert late_overwrite.reference is not None
     assert late_overwrite.reference.format_display() == "Romanos 8:28-31"
 
+    # Apos descarte, parcial atrasada do mesmo segment_id NAO ressuscita o item
+    operator.discard_pending_item(final.item_id)
+    after_discard = orchestrator.ingest_segment(
+        TranscriptSegment("seg-10", "Romanos oito vinte e oito", 202.0, False, 0.80)
+    )
+    assert after_discard is not None
+    assert after_discard.status == SuggestionStatus.DISCARDED
+    assert orchestrator.pending_items == []
 
-def test_out_of_order_final_segment_is_ignored(
+
+def test_out_of_order_final_and_stale_partial_are_ignored(
     session_env: tuple[SessionOrchestrator, OperatorActionsUseCase, RecordingProjectionStub],
 ) -> None:
     orchestrator, _operator, _stub = session_env
@@ -156,7 +202,11 @@ def test_out_of_order_final_segment_is_ignored(
     stale_final = orchestrator.ingest_segment(
         TranscriptSegment("seg-old", "João três dezesseis", 495.0, True, 0.95)
     )
+    stale_partial = orchestrator.ingest_segment(
+        TranscriptSegment("seg-old-p", "João três dezesseis", 495.0, False, 0.85)
+    )
     assert stale_final is None
+    assert stale_partial is None
     assert len(orchestrator.pending_items) == 1
 
 
@@ -203,6 +253,99 @@ async def test_voice_commands_respect_idle_and_displaying_states(
     assert stub.clear_count == 1
     assert orchestrator.state == ProjectionState.IDLE
     assert orchestrator.active_reference is None
+
+
+async def test_auto_commands_when_confirm_disabled_only_execute_in_displaying(
+    unit_catalog: BibleCatalog,
+) -> None:
+    stub = RecordingProjectionStub()
+    orchestrator = SessionOrchestrator(
+        catalog=unit_catalog,
+        parser=TranscriptParser(unit_catalog),
+        projection=stub,
+        cooldown_seconds=45.0,
+        ignore_commands_when_idle=False,
+        require_operator_confirm_for_commands=False,
+    )
+
+    # Mesmo com ignore_commands_when_idle=False, em IDLE o comando NAO executa automaticamente
+    idle_cmd = await orchestrator.ingest_segment_async(
+        TranscriptSegment("seg-ac1", "próximo versículo", 10.0, True, 0.95)
+    )
+    assert stub.next_count == 0
+    if idle_cmd is not None:
+        assert idle_cmd.status == SuggestionStatus.PENDING
+
+    # Referencia biblica NUNCA e projetada automaticamente mesmo com confirmacao de comandos off
+    ref_item = await orchestrator.ingest_segment_async(
+        TranscriptSegment("seg-ac2", "Salmo um do um ao três", 20.0, True, 0.95)
+    )
+    assert ref_item is not None
+    assert ref_item.status == SuggestionStatus.PENDING
+    assert stub.shown_references == []
+
+    # Confirma referencia para entrar em DISPLAYING
+    await orchestrator.confirm_item(ref_item.item_id)
+    assert orchestrator.state == ProjectionState.DISPLAYING
+
+    # Agora em DISPLAYING, NEXT, PREVIOUS e CLEAR executam automaticamente
+    auto_next = await orchestrator.ingest_segment_async(
+        TranscriptSegment("seg-ac3", "próximo versículo", 30.0, True, 0.95)
+    )
+    assert auto_next is not None
+    assert auto_next.status == SuggestionStatus.PROJECTED
+    assert stub.next_count == 1
+
+    auto_prev = await orchestrator.ingest_segment_async(
+        TranscriptSegment("seg-ac4", "volta um versículo", 35.0, True, 0.95)
+    )
+    assert auto_prev is not None
+    assert auto_prev.status == SuggestionStatus.PROJECTED
+    assert stub.previous_count == 1
+
+    auto_clear = await orchestrator.ingest_segment_async(
+        TranscriptSegment("seg-ac5", "limpar tela", 40.0, True, 0.95)
+    )
+    assert auto_clear is not None
+    assert auto_clear.status == SuggestionStatus.PROJECTED
+    assert stub.clear_count == 1
+    assert orchestrator.state == ProjectionState.IDLE
+
+
+async def test_only_pending_items_are_eligible_for_edit_confirm_discard(
+    session_env: tuple[SessionOrchestrator, OperatorActionsUseCase, RecordingProjectionStub],
+) -> None:
+    orchestrator, operator, stub = session_env
+
+    item = orchestrator.ingest_segment(
+        TranscriptSegment("seg-el1", "Salmo um versículo um", 400.0, True, 0.96)
+    )
+    assert item is not None
+
+    # Confirma -> PROJECTED: editar, confirmar ou descartar novamente falha
+    await operator.confirm_pending_item(item.item_id)
+    with pytest.raises(ItemNotPendingError):
+        orchestrator.adjust_interval(item.item_id, 1, 1, 2)
+    with pytest.raises(OperatorItemNotFoundError):
+        operator.adjust_interval(item.item_id, 1, 1, 2)
+    with pytest.raises(OperatorItemNotFoundError):
+        await operator.confirm_pending_item(item.item_id)
+    with pytest.raises(OperatorItemNotFoundError):
+        operator.discard_pending_item(item.item_id)
+
+    # Descarta -> DISCARDED: editar, confirmar ou descartar novamente falha
+    item2 = orchestrator.ingest_segment(
+        TranscriptSegment("seg-el2", "Salmo dois versículo um", 410.0, True, 0.96)
+    )
+    assert item2 is not None
+    operator.discard_pending_item(item2.item_id)
+    with pytest.raises(OperatorItemNotFoundError):
+        operator.adjust_interval(item2.item_id, 2, 1, 2)
+    with pytest.raises(OperatorItemNotFoundError):
+        await operator.confirm_pending_item(item2.item_id)
+    with pytest.raises(OperatorItemNotFoundError):
+        operator.discard_pending_item(item2.item_id)
+    assert len(stub.shown_references) == 1
 
 
 async def test_operator_step_clamping_and_validation_errors(
