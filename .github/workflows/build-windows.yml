@@ -1,0 +1,91 @@
+name: Build Windows Installer (.exe)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Smoke-Test Voxcue.exe (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $isccPaths = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+            "${env:LOCALAPPDATA}\Programs\Inno Setup 6\ISCC.exe"
+          )
+          $found = $isccPaths | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $found) {
+            Write-Host "Installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup --no-progress -y
+          } else {
+            Write-Host "Found Inno Setup at $found"
+          }
+
+      - name: Build Voxcue.exe, run smoke-test, and package installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\packaging\windows\build_windows.ps1 -RequireInstaller
+
+      - name: Verify installer and portable ZIP outputs
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem "packaging\windows\Output\VoxcueSetup-*.exe" | Select-Object -First 1
+          $portable = Get-Item "packaging\windows\Output\Voxcue-win64-portable.zip"
+          if (-not $installer) { throw "VoxcueSetup-*.exe nao encontrado!" }
+          Write-Host "Installer: $($installer.Name) ($([math]::Round($installer.Length / 1MB, 1)) MB)"
+          Write-Host "Portable:  $($portable.Name) ($([math]::Round($portable.Length / 1MB, 1)) MB)"
+
+      - name: Upload Windows Installer & Portable Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Voxcue-Windows-Installer
+          path: |
+            packaging/windows/Output/VoxcueSetup-*.exe
+            packaging/windows/Output/Voxcue-win64-portable.zip
+          retention-days: 30
+
+      - name: Publish GitHub Release with direct .exe download
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v0.1.0" }
+          $installer = (Get-ChildItem "packaging\windows\Output\VoxcueSetup-*.exe" | Select-Object -First 1).FullName
+          $portable = (Get-Item "packaging\windows\Output\Voxcue-win64-portable.zip").FullName
+
+          $ErrorActionPreference = "Continue"
+          gh release view $tag --repo "${{ github.repository }}" *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+
+          if (-not $exists) {
+            gh release create $tag $installer $portable `
+              --repo "${{ github.repository }}" `
+              --title "Voxcue $tag (Windows Plug-and-Play)" `
+              --notes "Instalador Windows plug-and-play (sem precisar de Python ou terminal). Baixe **VoxcueSetup-0.1.0.exe**, execute e configure audio + token do Holyrics direto na tela do aplicativo." `
+              --prerelease
+          } else {
+            gh release upload $tag $installer $portable --repo "${{ github.repository }}" --clobber
+          }
