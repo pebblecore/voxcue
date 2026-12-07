@@ -7,6 +7,7 @@ from PyInstaller.utils.hooks import (
     collect_data_files,
     collect_dynamic_libs,
     collect_submodules,
+    copy_metadata,
 )
 
 REPO_ROOT = Path(SPECPATH).resolve().parents[1]
@@ -18,13 +19,28 @@ datas = [
 ]
 binaries = []
 
-for pkg in ("silero_vad", "faster_whisper", "_sounddevice_data"):
+for pkg in ("silero_vad", "faster_whisper", "_sounddevice_data", "certifi"):
     try:
         datas += collect_data_files(pkg)
     except Exception:
         pass
 
-for pkg in ("ctranslate2", "onnxruntime", "_sounddevice_data", "torch"):
+for dist_name in (
+    "huggingface_hub",
+    "tqdm",
+    "tokenizers",
+    "faster_whisper",
+    "silero_vad",
+    "packaging",
+    "filelock",
+    "requests",
+):
+    try:
+        datas += copy_metadata(dist_name)
+    except Exception:
+        pass
+
+for pkg in ("ctranslate2", "onnxruntime", "_sounddevice_data"):
     try:
         binaries += collect_dynamic_libs(pkg)
     except Exception:
@@ -44,13 +60,18 @@ hiddenimports = [
     "uvicorn.lifespan.on",
     "sounddevice",
     "silero_vad",
+    "silero_vad.data",
     "faster_whisper",
     "ctranslate2",
+    "tokenizers",
+    "huggingface_hub",
+    "scipy.signal",
 ]
-try:
-    hiddenimports += collect_submodules("uvicorn.protocols")
-except Exception:
-    pass
+for pkg in ("silero_vad", "uvicorn.protocols"):
+    try:
+        hiddenimports += collect_submodules(pkg)
+    except Exception:
+        pass
 
 a = Analysis(
     [str(REPO_ROOT / "src" / "desktop_tray.py")],

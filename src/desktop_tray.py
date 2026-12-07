@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import os
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import webbrowser
 from collections.abc import Sequence
 from logging.handlers import RotatingFileHandler
@@ -16,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 import uvicorn
 
 from src.config import (
@@ -28,14 +31,16 @@ from src.domain.parser.state_machine import TranscriptParser
 from src.infrastructure.projection.holyrics_adapter import install_holyrics_log_redaction_filter
 from src.infrastructure.projection.registry import (
     ProjectionRegistryError,
+    UnconfiguredProjectionAdapter,
     create_default_projection_registry,
 )
 from src.interface.web.server import create_app
-from src.main import build_transcript_source
+from src.main import IdleTranscriptSource, build_transcript_source
 from src.runtime_paths import (
     get_catalog_path,
     get_default_log_path,
     get_default_user_config_path,
+    get_static_dir,
     get_user_data_dir,
 )
 from src.usecase.ports.transcript_source import TranscriptSource
@@ -195,12 +200,90 @@ def build_desktop_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--no-audio", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--smoke-test", action="store_true")
+    parser.add_argument("--smoke-test-out", type=Path, default=None)
     return parser
 
 
+async def _probe_bundled_web_app(catalog: BibleCatalog) -> None:
+    projection = UnconfiguredProjectionAdapter()
+    source = IdleTranscriptSource()
+    orchestrator = SessionOrchestrator(catalog, TranscriptParser(catalog), projection)
+    app = create_app(
+        catalog=catalog,
+        orchestrator=orchestrator,
+        transcript_source=source,
+        projection=projection,
+        health_poll_seconds=0.0,
+        static_dir=get_static_dir(),
+    )
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://127.0.0.1",
+        ) as client,
+    ):
+        for route in ("/", "/api/state", "/api/settings", "/api/audio/devices"):
+            resp = await client.get(route)
+            if resp.status_code != 200:
+                raise RuntimeError(f"Rota {route} retornou HTTP {resp.status_code}")
+
+
+def run_exe_smoke_test(
+    out_path: Path | None = None,
+    *,
+    check_native_stt: bool = True,
+) -> int:
+    """Valida empacotamento congelado (.exe): catalogo, UI, API, STT e Silero VAD."""
+    try:
+        catalog_path = get_catalog_path()
+        catalog = BibleCatalog.from_json_file(catalog_path)
+        if len(catalog.books) != 66:
+            raise RuntimeError(f"Esperados 66 livros no catalogo, obtidos {len(catalog.books)}")
+
+        index_html = get_static_dir() / "index.html"
+        if not index_html.exists():
+            raise RuntimeError(f"static/index.html ausente em '{index_html}'")
+
+        asyncio.run(_probe_bundled_web_app(catalog))
+
+        if check_native_stt:
+            for mod in ("faster_whisper", "ctranslate2", "tokenizers", "huggingface_hub"):
+                __import__(mod)
+            if os.name == "nt":
+                __import__("sounddevice")
+                from src.infrastructure.audio.vad import SileroVadScorer
+
+                scorer = SileroVadScorer(prefer_onnx=True)
+                prob = scorer.score_frame(np.zeros(512, dtype=np.float32), 16000)
+                if not (0.0 <= prob <= 1.0):
+                    raise RuntimeError(f"Probabilidade VAD invalida: {prob}")
+
+        msg = "SMOKE_TEST_OK\n"
+        if out_path is not None:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(msg, encoding="utf-8")
+        if sys.stdout is not None:
+            sys.stdout.write(msg)
+        return 0
+    except Exception:
+        err_trace = traceback.format_exc()
+        if out_path is not None:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(err_trace, encoding="utf-8")
+        if sys.stderr is not None:
+            sys.stderr.write(err_trace)
+        return 1
+
+
 def desktop_main(argv: Sequence[str] | None = None) -> int:
-    configure_desktop_logging()
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     args = build_desktop_arg_parser().parse_args(argv)
+    if args.smoke_test:
+        return run_exe_smoke_test(args.smoke_test_out)
+
+    configure_desktop_logging()
 
     config_path = resolve_desktop_config_path(args.config)
     try:
