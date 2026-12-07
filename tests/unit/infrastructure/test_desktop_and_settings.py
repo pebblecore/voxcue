@@ -13,6 +13,7 @@ from src.config import (
 )
 from src.desktop_tray import (
     build_app_window_command,
+    desktop_main,
     is_voxcue_already_running,
     resolve_desktop_config_path,
 )
@@ -183,3 +184,11 @@ def test_desktop_tray_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert resolve_desktop_config_path(None) == tmp_path / "appdir" / "config.yaml"
     explicit = tmp_path / "custom.yaml"
     assert resolve_desktop_config_path(explicit) == explicit
+
+
+def test_desktop_smoke_test_flag_succeeds(tmp_path: Path) -> None:
+    out_file = tmp_path / "smoke_result.txt"
+    rc = desktop_main(["--smoke-test", "--smoke-test-out", str(out_file)])
+    assert rc == 0
+    assert out_file.exists()
+    assert "SMOKE_TEST_OK" in out_file.read_text(encoding="utf-8")
