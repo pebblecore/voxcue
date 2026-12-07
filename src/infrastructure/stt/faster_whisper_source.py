@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
 import threading
 import time
 from collections import deque
@@ -84,6 +85,7 @@ class FasterWhisperEngine(WhisperEngineProtocol):
     """Wrapper resiliente do faster-whisper com fallback automatico CUDA -> CPU no Windows."""
 
     def __init__(self, config: FasterWhisperConfig) -> None:
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
         try:
             from faster_whisper import WhisperModel
         except ImportError as exc:
